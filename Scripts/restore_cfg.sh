@@ -192,8 +192,8 @@ deploy_psv() {
 				"S") # Sync
 					if [ "${flg_DryRun}" -ne 1 ]; then
 						if [ "$USE_RSYNC" -eq 1 ]; then
-							rsync -a "${pth}/${cfg_chk}" "${BkpDir}${tgt}"
-							rsync -a "${CfgDir}${tgt}/${cfg_chk}" "${pth}"
+							rsync -ac "${pth}/${cfg_chk}" "${BkpDir}${tgt}"
+							rsync -ac "${CfgDir}${tgt}/${cfg_chk}" "${pth}"
 						else
 							cp -r "${pth}/${cfg_chk}" "${BkpDir}${tgt}"
 							cp -rf "${CfgDir}${tgt}/${cfg_chk}" "${pth}"
