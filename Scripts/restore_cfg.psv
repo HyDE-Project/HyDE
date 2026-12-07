@@ -63,7 +63,10 @@ S|${HOME}/.config/hyde|wallbash|hyprland bash imagemagick
 O|${HOME}/.local/share|hypr|hyprland
 O|${HOME}/.local/bin|hyde-shell hydectl|hyprland
 O|${HOME}/.local/share|hyde|hyprland
-O|${HOME}/.local/lib|hyde|hyprland
+# S, not O: app2unit and grimblast are downloaded into this directory
+# (Scripts/dots/hyde.toml) and are not in Configs. O moves the whole
+# directory to the backup, so the helpers vanish from the runtime (#2205).
+S|${HOME}/.local/lib|hyde|hyprland
 O|${HOME}/.local/share|wallbash|bash imagemagick
 
 

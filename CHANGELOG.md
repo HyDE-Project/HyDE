@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Rofi: each rofi menu can open centered on screen instead of at the cursor, set with `follow_cursor` in `~/.config/hyde/config.toml`. `[rofi] follow_cursor` applies to all menus, and `follow_cursor` under a menu's own section overrides it for that menu: `[rofi.cliphist]`, `[rofi.emoji]`, `[rofi.glyph]`, `[rofi.hyprlock]`, `[rofi.animation]`, and the new `[rofi.quickapps]`, `[rofi.waybar]`, `[rofi.layout]`, `[rofi.workflow]`, `[rofi.shader]` and `[rofi.blur]` sections. Both default to `true`, so menus still open at the cursor unless one is set to `false`
 
+### Fixed
+
+- Install: restoring the dotfiles with `Scripts/restore_cfg.sh` no longer removes the downloaded `app2unit` and `grimblast` helpers from `~/.local/lib/hyde` (#2205). The restore list used the overwrite flag for that directory, which moves the whole directory to the backup and copies `Configs/.local/lib/hyde` in its place. Those helpers are not in `Configs`; the dots deploy downloads them after the sync (`Scripts/dots/hyde.toml`), so a standalone restore left a runtime that could not start its apps or take screenshots. The entry now uses the sync flag: shipped files are still overwritten and the old directory is still copied to the backup, but files that are not from `Configs` are left in place. Files that upstream removes are no longer cleaned out of this directory by a restore; a full install still syncs it cleanly
+
 ## v26.11.12
 
 ### Added
