@@ -37,7 +37,7 @@ detect_nvidia() {
 }
 
 detect_amd() {
-  if cmd_exists lspci && lspci -nn | grep -E "(VGA|3D)" | grep -iq "1002" 2>&1; then
+  if cmd_exists lspci && lspci -nn | grep -E "(VGA|3D|Display)" | grep -iq "1002" 2>&1; then
     echo 1
   else
     echo 0

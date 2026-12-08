@@ -63,9 +63,9 @@ query() {
             fi
         fi
     fi
-    if lspci -nn | grep -E "(VGA|3D)" | grep -iq "1002"; then
-        GPUINFO_AMD_GPU="$(lspci -nn | grep -Ei "VGA|3D" | grep -m 1 "1002" | awk -F'Advanced Micro Devices, Inc. ' '{gsub(/ *\[[^\]]*\]/,""); gsub(/ *\([^)]*\)/,""); print $2}')"
-        AMD_ADDR=$(lspci | grep -Ei "VGA|3D" | grep -i "$GPUINFO_AMD_GPU" | cut -d' ' -f1)
+    if lspci -nn | grep -E "(VGA|3D|Display)" | grep -iq "1002"; then
+        GPUINFO_AMD_GPU="$(lspci -nn | grep -Ei "VGA|3D|Display" | grep -m 1 "1002" | awk -F'Advanced Micro Devices, Inc. ' '{gsub(/ *\[[^\]]*\]/,""); gsub(/ *\([^)]*\)/,""); print $2}')"
+        AMD_ADDR=$(lspci | grep -Ei "VGA|3D|Display" | grep -i "$GPUINFO_AMD_GPU" | cut -d' ' -f1)
         {
             echo "AMD_ADDR=\"$AMD_ADDR\""
             echo "GPUINFO_AMD_ENABLE=1"
