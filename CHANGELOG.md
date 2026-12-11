@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Rofi: each rofi menu can open centered on screen instead of at the cursor, set with `follow_cursor` in `~/.config/hyde/config.toml`. `[rofi] follow_cursor` applies to all menus, and `follow_cursor` under a menu's own section overrides it for that menu: `[rofi.cliphist]`, `[rofi.emoji]`, `[rofi.glyph]`, `[rofi.hyprlock]`, `[rofi.animation]`, and the new `[rofi.quickapps]`, `[rofi.waybar]`, `[rofi.layout]`, `[rofi.workflow]`, `[rofi.shader]` and `[rofi.blur]` sections. Both default to `true`, so menus still open at the cursor unless one is set to `false`
 
+### Fixed
+
+- GPU detection: AMD integrated GPUs that report as a PCI "Display controller" (e.g. Radeon 840M/860M on AMD + NVIDIA laptops in hybrid mode) are now detected. Before, the uwsm GPU env script treated these laptops as NVIDIA-only and forced `__GLX_VENDOR_LIBRARY_NAME=nvidia` and `LIBVA_DRIVER_NAME=nvidia` for the whole session, and the Waybar GPU info module could not show the AMD GPU
+
 ## v26.11.12
 
 ### Added
