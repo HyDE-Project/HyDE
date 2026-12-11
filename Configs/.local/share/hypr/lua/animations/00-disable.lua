@@ -8,7 +8,7 @@ if not hl then
     return animation
 end
 
--- Note: We are required to disbale them explicitly.
+-- Note: We are required to disable them explicitly.
 hl.animation({leaf = "global", enabled = false})
 hl.animation({leaf = "windows", enabled = false})
 hl.animation({leaf = "windowsIn", enabled = false})

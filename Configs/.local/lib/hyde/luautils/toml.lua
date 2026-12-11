@@ -901,7 +901,7 @@ local function close_table(sm)
          meta_out_table = meta_out_table[sm.tables[i]]
       else
          if (meta_out_table[sm.tables[i]]).type == "value" then
-            _error(sm, "Cannot override previously definied value '" .. sm.tables[i] .. "' with new table definition: '" .. table.concat(sm.tables, ".") .. "'")
+            _error(sm, "Cannot override previously defined value '" .. sm.tables[i] .. "' with new table definition: '" .. table.concat(sm.tables, ".") .. "'")
          end
 
          local next_table = out_table[sm.tables[i]][#out_table[sm.tables[i]]]
@@ -1011,7 +1011,7 @@ local function error_invalid_state(sm)
    local found = sm.input:sub(sm.i, sm.i); if found == "\r" or found == "\n" then found = "newline character" end
    if sm.mode == "start_of_line" then error_message = error_message .. "At start of line, could not find a key. Found '='"
    elseif sm.mode == "inside_table" then error_message = error_message .. "In a table definition, expected a '.' or ']'. Found: '" .. found .. "'"
-   elseif sm.mode == "inside_key" then error_message = error_message .. "In a key defintion, expected a '.' or '='. Found: '" .. found .. "'"
+   elseif sm.mode == "inside_key" then error_message = error_message .. "In a key definition, expected a '.' or '='. Found: '" .. found .. "'"
    elseif sm.mode == "value" then error_message = error_message .. "Unspecified value, key was specified, but no value provided."
    elseif sm.mode == "inside_array" then error_message = error_message .. "Inside an array, expected a ']', '}' (if inside inline table), ',', newline, or comment. Found: " .. found
    elseif sm.mode == "wait_for_newline" then error_message = error_message .. "Just assigned value or created table. Expected newline or comment before continuing."
@@ -1402,7 +1402,7 @@ local function escape_key(str)
    end
 end
 
-local to_inf_and_beyound = {
+local to_inf_and_beyond = {
    ["inf"] = true,
    ["-inf"] = true,
    ["nan"] = true,
@@ -1413,7 +1413,7 @@ local to_inf_and_beyound = {
 local function float_to_string(x)
 
 
-   if to_inf_and_beyound[tostring(x)] then
+   if to_inf_and_beyond[tostring(x)] then
       return tostring(x)
    end
    for precision = 15, 17 do
