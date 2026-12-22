@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - GPU detection: AMD integrated GPUs that report as a PCI "Display controller" (e.g. Radeon 840M/860M on AMD + NVIDIA laptops in hybrid mode) are now detected. Before, the uwsm GPU env script treated these laptops as NVIDIA-only and forced `__GLX_VENDOR_LIBRARY_NAME=nvidia` and `LIBVA_DRIVER_NAME=nvidia` for the whole session, and the Waybar GPU info module could not show the AMD GPU
+- Waybar: the bar comes back after Waybar crashes, and no longer stays away for up to 90 seconds after a wallpaper, theme or layout change restarts it. Affected layouts with the media player or Spotify module: `mediaplayer.py` ignored SIGTERM once Waybar had closed its pipe, and systemd kept waiting for it before starting the bar again
 
 ## v26.11.12
 
