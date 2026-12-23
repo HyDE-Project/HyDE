@@ -1,15 +1,7 @@
 #! /bin/bash
-if ! source "$(command -v hyde-shell)"; then
-    echo "Error: hyde-shell not found."
-    echo "Is HyDE installed?"
-    exit 1
-fi
-
-# Source argparse.sh for argument parsing
-source "${LIB_DIR}/hyde/shutils/argparse.sh"
-
-confDir="${confDir:-$XDG_CONFIG_HOME}"
-cacheDir="${HYDE_CACHE_HOME:-"$XDG_CACHE_HOME/hyde"}"
+XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+confDir="${confDir:-${XDG_CONFIG_HOME:-$HOME/.config}}"
+cacheDir="${HYDE_CACHE_HOME:-"${XDG_CACHE_HOME:-$HOME/.cache}/hyde"}"
 WALLPAPER="$cacheDir/wall.set"
 HYPRLOCK_SCOPE_NAME="hyde-${XDG_SESSION_DESKTOP:-unknown}-lockscreen.scope"
 
@@ -346,27 +338,27 @@ source = $hyde_hyprlock_conf
 #│ font.                                                                      │
 #│   - You also need to restart Hyprlock to apply the font.                   │
 #│                                                                            │
-#│   cmd [update:1000] \$MPRIS_TEXT                                           │
+#│   cmd [update:2000] \$MPRIS_TEXT                                           │
 #│   - Text from media players in "Title  Author" format.                    │
 #│   - Optional fields: artist album title player_name status length          │
 #│                                                                            │
-#│   cmd [update:1000] \$MPRIS_TITLE                                          │
+#│   cmd [update:2000] \$MPRIS_TITLE                                          │
 #│   - The song title from media players.                                     │
 #│                                                                            │
-#│   cmd [update:1000] \$MPRIS_ARTIST                                         │
+#│   cmd [update:2000] \$MPRIS_ARTIST                                         │
 #│   - The artist from media players.                                         │
 #│                                                                            │
-#│   cmd [update:1000] \$MPRIS_ALBUM                                          │
+#│   cmd [update:2000] \$MPRIS_ALBUM                                          │
 #│   - The album from media players.                                          │
 #│                                                                            │
-#│   cmd [update:1000] \$MPRIS_LENGTH                                         │
+#│   cmd [update:2000] \$MPRIS_LENGTH                                         │
 #│   - The track duration from media players.                                 │
 #│                                                                            │
-#│   cmd [update:1000] \$MPRIS_STATUS                                         │
+#│   cmd [update:2000] \$MPRIS_STATUS                                         │
 #│   - The player status (Playing or Paused).                                 │
 #│                                                                            │
 #│                                                                            │
-#│   cmd [update:1000] \$SPLASH_CMD                                           │
+#│   cmd [update:2000] \$SPLASH_CMD                                           │
 #│   - Outputs the song title when MPRIS is available,                        │
 #│   - otherwise, it will output the splash command.                          │
 #│                                                                            │
@@ -416,6 +408,23 @@ ensure_lockscreen_bg_exist() {
         "${LIB_DIR}/hyde/wallpaper.sh" -s "$(readlink "$HYDE_THEME_DIR/wall.set")" --backend hyprlock
     fi
 }
+
+# The lock screen repeats `--mpris` for as long as it is locked. That uses nothing from
+# hyde-shell, and loading it would be most of the work, so run it before the rest.
+if [[ $1 == "--mpris" ]]; then
+    trap '' USR2 # refreshes hyprlock, but also reaches this script (same scope, similar name)
+    fn_mpris "$2"
+    exit
+fi
+
+if ! source "$(command -v hyde-shell)"; then
+    echo "Error: hyde-shell not found."
+    echo "Is HyDE installed?"
+    exit 1
+fi
+
+# Source argparse.sh for argument parsing
+source "${LIB_DIR}/hyde/shutils/argparse.sh"
 
 argparse_init "$@"
 argparse_header "Hyprlock Manager"
