@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Lock screen: the default layout uses far less CPU while the screen is locked (6-10% of a core instead of 31-35% on a 12th-gen Intel laptop) and no longer adds a line to the journal every second. The song title and the media buttons now refresh every 2 seconds, also in "Arfan on Clouds". With several media players open, the buttons control the one whose title is shown
 - GPU detection: AMD integrated GPUs that report as a PCI "Display controller" (e.g. Radeon 840M/860M on AMD + NVIDIA laptops in hybrid mode) are now detected. Before, the uwsm GPU env script treated these laptops as NVIDIA-only and forced `__GLX_VENDOR_LIBRARY_NAME=nvidia` and `LIBVA_DRIVER_NAME=nvidia` for the whole session, and the Waybar GPU info module could not show the AMD GPU
 
 ## v26.11.12
