@@ -44,14 +44,17 @@ if [[ "$1" == "--cache" ]]; then
   mkdir -p "$state_dir"
   version_file="$state_dir/version"
 
+  # hyde-shell sources this file, so a single quote in a value is written
+  # as '\'' to keep the rest of the value inside its quotes.
+  quote="'\\''"
   cat >"$version_file" <<EOL
-HYDE_CLONE_PATH='$HYDE_CLONE_PATH'
-HYDE_BRANCH='$HYDE_BRANCH'
-HYDE_REMOTE='$HYDE_REMOTE'
-HYDE_VERSION='$HYDE_VERSION'
-HYDE_VERSION_LAST_CHECKED='$HYDE_VERSION_LAST_CHECKED'
-HYDE_VERSION_COMMIT_MSG='$HYDE_VERSION_COMMIT_MSG'
-HYDE_COMMIT_HASH='$HYDE_COMMIT_HASH'
+HYDE_CLONE_PATH='${HYDE_CLONE_PATH//\'/$quote}'
+HYDE_BRANCH='${HYDE_BRANCH//\'/$quote}'
+HYDE_REMOTE='${HYDE_REMOTE//\'/$quote}'
+HYDE_VERSION='${HYDE_VERSION//\'/$quote}'
+HYDE_VERSION_LAST_CHECKED='${HYDE_VERSION_LAST_CHECKED//\'/$quote}'
+HYDE_VERSION_COMMIT_MSG='${HYDE_VERSION_COMMIT_MSG//\'/$quote}'
+HYDE_COMMIT_HASH='${HYDE_COMMIT_HASH//\'/$quote}'
 EOL
 # HYDE_RELEASE_NOTES='$HYDE_RELEASE_NOTES'
 
