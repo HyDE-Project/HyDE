@@ -283,10 +283,12 @@ jobs:
       - name: Measure the suite
         run: |
           mkdir -p coverage
+          # Absolute: kcov preloads a library from here into every process,
+          # including those a test starts from another directory.
           kcov \
             --include-path=Scripts,Configs/.local/bin,Configs/.local/lib/hyde \
             --exclude-pattern=/tests/ \
-            coverage sh tests/run.sh
+            "$PWD/coverage" sh tests/run.sh
 
       - name: Upload the report
         uses: codecov/codecov-action@v5
