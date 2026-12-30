@@ -1,0 +1,20 @@
+[package]
+name = "hyde-system-update"
+version = "0.1.0"
+edition = "2021"
+description = "Fast, read-only package update checker for HyDE's Waybar module"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "hyde-system-update"
+path = "src/main.rs"
+
+[dependencies]
+# Used to read the runtime cache and emit the Waybar JSON contract safely.
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

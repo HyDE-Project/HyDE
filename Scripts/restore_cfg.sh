@@ -354,9 +354,20 @@ json)
 esac
 echo ""
 
+system_update_hook() {
+	local script="${scrDir}/install_system_update.sh"
+	[ -x "${script}" ] || return 0
+	print_log -g "[system-update] " -b "build :: " "Building Rust hyde-system-update helper..."
+	if ! "${script}" "${cloneDir}/Source/system-update"; then
+		print_log -y "[system-update] " -b "warn :: " "hyde-system-update was not built; install rust and rerun the helper script"
+	fi
+}
+
 hyprland_hook
 
 uv_hook
+
+system_update_hook
 
 print_log -g "[python env]" -b " :: " "Rebuilding HyDE Python environment..."
 if command -v hyde-shell >/dev/null 2>&1; then

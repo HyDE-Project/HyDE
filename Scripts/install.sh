@@ -510,6 +510,12 @@ EOF
 		fi
 	fi
 
+	if [ "${flg_DryRun}" -eq 1 ]; then
+		print_log -y "[system-update] " -b "dry-run :: " "Would build Rust hyde-system-update helper"
+	elif ! "${installDir}/install_system_update.sh" "${cloneDir}/Source/system-update"; then
+		print_log -y "[system-update] " -b "warn :: " "Rust update checker was not built; install rust and rerun Scripts/install_system_update.sh"
+	fi
+
 	"${installDir}/restore_thm.sh"
 	print_log -g "[generate] " "cache ::" "Wallpapers..."
 	if [ "${flg_DryRun}" -ne 1 ]; then
