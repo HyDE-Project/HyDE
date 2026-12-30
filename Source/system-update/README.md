@@ -20,8 +20,8 @@ manager wrapper previously implemented by Python `system.update.py`, `pm.py`,
     `system_update: xdg-terminal-exec is not available` to stderr and exits `1`.
 - `hyde-system-update interactive`
   - Shows the summary and pending-update previews, asks `Apply updates now
-    [Y/n]`, runs the pending manager upgrades, refreshes Waybar, and waits for
-    Enter.
+    [Y/n]`, runs the pending manager upgrades, waits for Enter, then refreshes
+    the cached counts and signals Waybar.
   - Mutating actions inherit the terminal, so `sudo`, `yay`, and `paru` prompt
     for the user's password directly. No password is stored.
 - `hyde-shell system.update refresh-waybar`
@@ -127,7 +127,13 @@ Optimizations:
   priority/name order.
 - Per-manager timeout defaults to 3 s (`HYDE_UPDATE_MANAGER_TIMEOUT_MS`), and the
   total collection deadline defaults to 5 s (`HYDE_UPDATE_TOTAL_TIMEOUT_MS`).
-  Hung children are killed and reported as `0` updates with diagnostics on stderr.
+  Each manager runs in its own process group; a timeout kills the whole group,
+  bounds stdout/stderr draining even if a descendant escapes the group, and
+  reports `0` updates with diagnostics on stderr.
+- Counting queries validate exit status per manager: `pacman`/`yay`/`paru`
+  exit `1` when there are no updates, `dnf` exits `100` when updates are
+  available, and failures such as APT exit `100` are reported as query errors
+  (Waybar still treats the manager as `0`; `pm count-updates` fails).
 - pacman reads the local sync DB with `pacman -Qu` instead of running
   `checkupdates`, which creates a temporary DB and performs a network sync.
 - flatpak uses `--cached` to avoid blocking on remote metadata refreshes.
@@ -147,11 +153,13 @@ cd ../..
 ./Scripts/install_system_update.sh
 ```
 
-The install script installs `hyde-system-update` into `~/.local/bin` (pass a
-crate path as its first argument to install from elsewhere).
+The install script builds release with an explicit `--target-dir` (honoring
+`CARGO_TARGET_DIR`), copies from that same directory into `~/.local/bin` (pass
+a crate path as its first argument to install from elsewhere).
 `Scripts/install.sh` and `Scripts/restore_cfg.sh` invoke it after deploying
-configs. `rust` is listed in `Scripts/pkg_extra.lst` so fresh installs have
-`cargo` available.
+configs, skipping the build during dry runs. `rust` is declared in
+`Scripts/dots/deps.toml` (and listed in `Scripts/pkg_extra.lst`) so fresh
+installs have `cargo` available.
 
 `Configs/.local/lib/hyde/system.update` and `pm.sh` are tiny shell entry points
 that exec the Rust binary; the old Python implementation files were removed.

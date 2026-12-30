@@ -357,6 +357,10 @@ echo ""
 system_update_hook() {
 	local script="${scrDir}/install_system_update.sh"
 	[ -x "${script}" ] || return 0
+	if [ "${flg_DryRun}" -eq 1 ]; then
+		print_log -y "[system-update] " -b "dry-run :: " "Would build Rust hyde-system-update helper"
+		return 0
+	fi
 	print_log -g "[system-update] " -b "build :: " "Building Rust hyde-system-update helper..."
 	if ! "${script}" "${cloneDir}/Source/system-update"; then
 		print_log -y "[system-update] " -b "warn :: " "hyde-system-update was not built; install rust and rerun the helper script"

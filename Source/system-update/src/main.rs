@@ -11,10 +11,13 @@ use std::env;
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 
 mod pm;
 
@@ -78,7 +81,33 @@ const MANAGERS: &[ManagerMeta] = &[
 struct CmdOutput {
     stdout: String,
     stderr: String,
+    exit_code: i32,
     timed_out: bool,
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(unix)]
+fn terminate_process_group(child: &mut Child) {
+    const SIGKILL: i32 = 9;
+    let pgid = child.id() as i32;
+    if pgid > 0 {
+        // SAFETY: kill(2) takes two integer arguments and has no memory
+        // safety preconditions. The child was started with process_group(0),
+        // so its process group id equals its pid.
+        unsafe {
+            kill(-pgid, SIGKILL);
+        }
+    }
+    let _ = child.kill();
+}
+
+#[cfg(not(unix))]
+fn terminate_process_group(child: &mut Child) {
+    let _ = child.kill();
 }
 
 #[derive(Debug)]
@@ -209,6 +238,11 @@ fn run_command_with_locale(
     if force_c_locale {
         cmd.env("LANG", "C").env("LC_ALL", "C");
     }
+    #[cfg(unix)]
+    {
+        // Isolate manager processes so a timeout can terminate descendants too.
+        cmd.process_group(0);
+    }
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -218,25 +252,41 @@ fn run_command_with_locale(
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let stdout_handle = thread::spawn(move || read_all(stdout_pipe));
-    let stderr_handle = thread::spawn(move || read_all(stderr_pipe));
+    let (pipe_tx, pipe_rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    {
+        let tx = pipe_tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send((false, read_all(stdout_pipe)));
+        });
+    }
+    {
+        let tx = pipe_tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send((true, read_all(stderr_pipe)));
+        });
+    }
+    drop(pipe_tx);
 
     let start = Instant::now();
     let mut timed_out = false;
+    let mut exit_code = 1;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => {
+                exit_code = status.code().unwrap_or(1);
+                break;
+            }
             Ok(None) => {
                 if start.elapsed() >= timeout {
                     timed_out = true;
-                    let _ = child.kill();
+                    terminate_process_group(&mut child);
                     let _ = child.wait();
                     break;
                 }
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(Duration::from_millis(5));
             }
             Err(err) => {
-                let _ = child.kill();
+                terminate_process_group(&mut child);
                 let _ = child.wait();
                 return Err(RunError::Io(format!(
                     "could not wait for {}: {err}",
@@ -246,8 +296,32 @@ fn run_command_with_locale(
         }
     }
 
-    let stdout_bytes = stdout_handle.join().unwrap_or_default();
-    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    // A descendant that escaped the process group can hold the pipes open.
+    // Collect whatever the readers produced within a short bound, then stop
+    // waiting instead of joining them indefinitely.
+    let drain_deadline = Instant::now() + Duration::from_millis(50);
+    let mut stdout_bytes = Vec::new();
+    let mut stderr_bytes = Vec::new();
+    let mut got_stdout = false;
+    let mut got_stderr = false;
+    while !(got_stdout && got_stderr) {
+        let remaining = drain_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match pipe_rx.recv_timeout(remaining) {
+            Ok((false, bytes)) => {
+                stdout_bytes = bytes;
+                got_stdout = true;
+            }
+            Ok((true, bytes)) => {
+                stderr_bytes = bytes;
+                got_stderr = true;
+            }
+            Err(_) => break,
+        }
+    }
+
     if !stderr_bytes.is_empty() && timed_out {
         // Keep stderr visible for diagnostics without mixing it with stdout JSON.
         let _ = io::stderr().write_all(&stderr_bytes);
@@ -255,6 +329,7 @@ fn run_command_with_locale(
     Ok(CmdOutput {
         stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
         stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+        exit_code,
         timed_out,
     })
 }
@@ -371,6 +446,18 @@ fn parse_count(name: &str, output: &str) -> i64 {
     }
 }
 
+fn count_exit_status_ok(name: &str, code: i32) -> bool {
+    match name {
+        // pacman and AUR helpers exit 1 when the local database has no updates.
+        "pacman" | "yay" | "paru" => matches!(code, 0 | 1),
+        // dnf check-update exits 100 when updates are available.
+        "dnf" => matches!(code, 0 | 100),
+        // apt reports failures (for example lock/broken state) as exit 100;
+        // flatpak and zypper also return 0 on success.
+        _ => code == 0,
+    }
+}
+
 fn count_updates_for_manager(name: &str, timeout: Duration) -> Result<i64, String> {
     let Some(args) = command_for_count(name) else {
         return Err(format!("unsupported package manager '{name}'"));
@@ -378,6 +465,19 @@ fn count_updates_for_manager(name: &str, timeout: Duration) -> Result<i64, Strin
     let output = run_command(&args, timeout).map_err(|err| err.to_string())?;
     if output.timed_out {
         return Err(format!("timed out after {} ms", timeout.as_millis()));
+    }
+    if !count_exit_status_ok(name, output.exit_code) {
+        let detail = output.stderr.trim();
+        if detail.is_empty() {
+            return Err(format!(
+                "query failed with exit status {}",
+                output.exit_code
+            ));
+        }
+        return Err(format!(
+            "query failed with exit status {}: {detail}",
+            output.exit_code
+        ));
     }
     Ok(parse_count(name, &output.stdout).max(0))
 }
@@ -731,14 +831,15 @@ fn interactive(records: Option<Vec<UpdateRecord>>) -> i32 {
         }
     }
 
-    let refreshed = collect_records();
-    store_records(&refreshed);
-    refresh_waybar();
     if did_attempt_upgrade {
+        let refreshed = collect_records();
         println!();
         print_summary(&refreshed);
     }
     wait_for_enter();
+    let final_records = collect_records();
+    store_records(&final_records);
+    refresh_waybar();
     exit_code
 }
 

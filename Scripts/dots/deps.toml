@@ -44,6 +44,7 @@ pacman = [
   "pacman-contrib", # for system update check
   "parallel", # for parallel processing
   "jq", # for json processing
+  "rust", # build HyDE Rust helpers (hyde-system-update)
   "imagemagick", # for image processing
   "qt5-imageformats", # for dolphin image thumbnails
   "ffmpegthumbs", # for dolphin video thumbnails

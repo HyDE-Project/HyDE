@@ -425,6 +425,74 @@ fn pm_preserves_locale_for_interactive_commands_and_uses_c_for_captured() {
 }
 
 #[test]
+fn count_updates_validates_manager_exit_statuses() {
+    let root = temp_dir("count-status");
+    let bin = root.join("bin");
+    let runtime = root.join("run");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+
+    write_fake_command(
+        &bin,
+        "apt",
+        "printf 'Listing...\\npkg/stable 1 amd64 [upgradable]\\n'\n\
+         printf 'E: Malformed entry\\n' >&2\n\
+         exit 100",
+    );
+    write_fake_command(
+        &bin,
+        "dnf",
+        "printf 'pkg.x86_64 1-1 -> 2-1 updates\\n'\nexit 100",
+    );
+    write_fake_command(&bin, "pacman", "exit 1");
+
+    // APT exit 100 means the query failed, so pm count-updates must fail
+    // instead of reporting a successful zero count.
+    let apt = run_with_path(&["pm", "--pm", "apt", "count-updates"], &bin, &runtime, &[]);
+    assert_eq!(apt.status.code(), Some(1));
+    assert!(apt.stdout.is_empty());
+    let apt_err = String::from_utf8_lossy(&apt.stderr);
+    assert!(apt_err.contains("exit status 100"), "{apt_err}");
+    assert!(apt_err.contains("Malformed entry"), "{apt_err}");
+
+    // DNF check-update exits 100 when updates are available; that is valid.
+    let dnf = run_with_path(&["pm", "--pm", "dnf", "count-updates"], &bin, &runtime, &[]);
+    assert!(
+        dnf.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dnf.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&dnf.stdout), "1\n");
+
+    // pacman exits 1 when there are no updates; that is also valid.
+    let pacman = run_with_path(
+        &["pm", "--pm", "pacman", "count-updates"],
+        &bin,
+        &runtime,
+        &[],
+    );
+    assert!(
+        pacman.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pacman.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&pacman.stdout), "0\n");
+
+    // The Waybar status mode stays graceful and reports the failed manager as 0.
+    let status = run_with_path(&[], &bin, &runtime, &[]);
+    assert!(status.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&status.stdout),
+        "{\"text\": \"\u{f0baf} 1\", \"tooltip\": \"Updates 1\\napt: 0\\ndnf: 1\\npacman: 0\", \"class\": \"updates\"}\n"
+    );
+    assert!(
+        String::from_utf8_lossy(&status.stderr).contains("apt: query failed with exit status 100")
+    );
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn malformed_counts_and_missing_managers_are_graceful() {
     let root = temp_dir("empty");
     let bin = root.join("bin");
@@ -483,6 +551,85 @@ fn hung_manager_is_bounded_by_timeout() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "{\"text\": \"\u{f0baf} 1\", \"tooltip\": \"Updates 1\\npacman: 0\\nflatpak: 1\", \"class\": \"updates\"}\n"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("pacman: timed out"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn timeout_kills_process_group_descendants_without_exec() {
+    let root = temp_dir("timeout-group");
+    let bin = root.join("bin");
+    let runtime = root.join("run");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+
+    // The child shell does not exec sleep, so the sleep process is a
+    // descendant in the manager's process group and inherits the pipes.
+    write_fake_command(&bin, "pacman", "/bin/sh -c '/bin/sleep 0.8; exit 0'");
+    write_fake_command(
+        &bin,
+        "flatpak",
+        "printf 'Application\\tVersion\\norg.foo.Bar\\t2.0\\n'",
+    );
+
+    let start = Instant::now();
+    let output = run_with_path(
+        &[],
+        &bin,
+        &runtime,
+        &[
+            ("HYDE_UPDATE_MANAGER_TIMEOUT_MS", "120"),
+            ("HYDE_UPDATE_TOTAL_TIMEOUT_MS", "1000"),
+        ],
+    );
+    let elapsed = start.elapsed();
+
+    assert!(output.status.success());
+    assert!(elapsed.as_secs_f64() < 0.5, "took {elapsed:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"text\": \"\u{f0baf} 1\", \"tooltip\": \"Updates 1\\npacman: 0\\nflatpak: 1\", \"class\": \"updates\"}\n"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("pacman: timed out"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn escaped_pipe_holder_does_not_block_past_timeout() {
+    let root = temp_dir("timeout-pipe");
+    let bin = root.join("bin");
+    let runtime = root.join("run");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+
+    // The setsid descendant escapes the manager's process group but keeps the
+    // stdout/stderr pipes open; the reader drain must still be bounded.
+    write_fake_command(
+        &bin,
+        "pacman",
+        "/usr/bin/setsid /bin/sh -c '/bin/sleep 0.8' &\nexec /bin/sleep 0.8",
+    );
+
+    let start = Instant::now();
+    let output = run_with_path(
+        &[],
+        &bin,
+        &runtime,
+        &[
+            ("HYDE_UPDATE_MANAGER_TIMEOUT_MS", "120"),
+            ("HYDE_UPDATE_TOTAL_TIMEOUT_MS", "1000"),
+        ],
+    );
+    let elapsed = start.elapsed();
+
+    assert!(output.status.success());
+    assert!(elapsed.as_secs_f64() < 0.5, "took {elapsed:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"text\": \"\", \"tooltip\": \"\u{f058} Packages are up to date\", \"class\": \"up-to-date\"}\n"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("pacman: timed out"));
 

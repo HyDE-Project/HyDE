@@ -19,9 +19,15 @@ if [ ! -f "${crate_dir}/Cargo.toml" ]; then
 	exit 1
 fi
 
-cargo build --release --manifest-path "${crate_dir}/Cargo.toml"
+target_dir="${CARGO_TARGET_DIR:-${crate_dir}/target}"
+case "${target_dir}" in
+/*) ;;
+*) target_dir="${PWD}/${target_dir}" ;;
+esac
+
+cargo build --release --manifest-path "${crate_dir}/Cargo.toml" --target-dir "${target_dir}"
 mkdir -p "${bin_dir}"
-install -m 0755 "${crate_dir}/target/release/hyde-system-update" "${target_bin}"
+install -m 0755 "${target_dir}/release/hyde-system-update" "${target_bin}"
 
 # Remove legacy Python entry points once the Rust shims have been deployed so
 # `hyde-shell system.update` resolves the extensionless entry point instead of
