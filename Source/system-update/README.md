@@ -1,12 +1,12 @@
 # hyde-system-update
 
-Read-only Rust implementation of the update-checking path previously implemented
-by `Configs/.local/lib/hyde/system.update.py`, `pm.py`, and
-`Configs/.local/lib/hyde/package_managers/`.
+Rust implementation of the Waybar update-checking path and the `pm` package
+manager wrapper previously implemented by Python `system.update.py`, `pm.py`,
+`package_managers/*.py`, and shell `pm.sh`.
 
 ## Compatibility spec
 
-### CLI
+### system.update CLI
 
 - `hyde-shell system.update` / `hyde-system-update [status]`
   - Collects pending update counts, writes the runtime cache
@@ -14,21 +14,75 @@ by `Configs/.local/lib/hyde/system.update.py`, `pm.py`, and
     JSON object to stdout, and exits `0`.
   - Also accepts the descriptive `every <interval>` form as a no-op status alias.
 - `hyde-system-update up`
-  - Reads the cached records (or collects them if missing), stores them, and opens
+  - Reads cached records (or collects them if missing), stores them, and opens
     `xdg-terminal-exec --title=systemupdate -- <self> interactive`.
   - Falls back to the current TTY when no launcher exists; otherwise prints
     `system_update: xdg-terminal-exec is not available` to stderr and exits `1`.
 - `hyde-system-update interactive`
-  - Shows the summary/previews and waits for Enter. It is intentionally read-only.
+  - Shows the summary and pending-update previews, asks `Apply updates now
+    [Y/n]`, runs the pending manager upgrades, refreshes Waybar, and waits for
+    Enter.
+  - Mutating actions inherit the terminal, so `sudo`, `yay`, and `paru` prompt
+    for the user's password directly. No password is stored.
 - `hyde-shell system.update refresh-waybar`
   - Sends `RTMIN+20` to Waybar via `pkill` and exits `0`.
-- `pm` compatibility mode (`hyde-shell pm.py ...`)
-  - Supports `--available`, `--pm NAME`, `--no-confirm` (ignored),
-    `which`/`w`, `count-updates`/`cu`, and `list-updates`/`lu`.
-  - Mutating actions are rejected with exit `2`; this helper never installs,
-    syncs, or upgrades packages and never requires root.
+- Invalid system.update arguments print an error to stderr and exit `2`.
 
-Invalid system.update arguments print an error to stderr and exit `2`.
+### pm CLI (`hyde-shell pm`, `hyde-shell pm.sh`, `hyde-system-update pm`)
+
+Supported commands and aliases:
+
+- `install` / `i [pkg...]`
+- `remove` / `r [pkg...]`
+- `upgrade` / `u`
+- `fetch` / `f` / `sync` (sync package databases)
+- `info` / `n <pkg>`
+- `list` / `l <all|installed>`
+- `list-installed` / `li`, `list-all` / `la`
+- `search` / `s <all|installed>`, `search-installed` / `si`, `search-all` / `sa`
+- `which` / `w`
+- `query` / `pq <pkg>`
+- `file-query` / `fq <path>`
+- `count-updates` / `cu`
+- `list-updates` / `lu`
+
+Global flags: `--pm NAME`, `--no-confirm`, `--available`, `-h`/`--help` / `h` / `help`.
+
+- `pm` manager detection follows the old `pm.sh` order:
+  `paru`, `yay`, `pacman`, `apt`, `dnf`, `zypper`, `apk`, `brew`, `scoop`,
+  `flatpak` (unless forced by `--pm` or a valid `PM` environment variable).
+- `upgrade` runs `fetch` first and then the manager upgrade, matching `pm.sh`.
+  The `interactive` update view upgrades each pending manager directly, matching
+  the old Waybar flow.
+- `query` prints `Installed` / `Not installed` and exits `1` when not installed,
+  matching `pm.sh` (`globalcontrol.sh` relies on this).
+- Interactive commands keep the user's locale; only captured/parsed commands use
+  `LANG=C` / `LC_ALL=C` (preserving HyDE #2219).
+- `--no-confirm` (or `PACKAGE_MANAGER_NO_CONFIRM`) appends the manager's
+  no-confirm flag for non-interactive use.
+
+Mutating actions map to the existing manager commands:
+
+| Manager | install | remove | upgrade | fetch |
+|---|---|---|---|---|
+| pacman | `sudo pacman -S --needed [--noconfirm] pkgs` | `sudo pacman -Rsc [--noconfirm] pkgs` | `sudo pacman -Syu [--noconfirm]` | `sudo pacman -Sy [--noconfirm]` |
+| yay | `yay -S --needed [--noconfirm] pkgs` | `yay -Rsc [--noconfirm] pkgs` | `yay -Su [--noconfirm]` | `yay -Sy [--noconfirm]` |
+| paru | `paru -S --needed [--noconfirm] pkgs` | `paru -Rsc [--noconfirm] pkgs` | `paru -Su [--noconfirm]` | `paru -Sy [--noconfirm]` |
+| flatpak | `flatpak install [-y] pkgs` | `flatpak uninstall [-y] pkgs` | `flatpak update [-y]` | `flatpak update --appstream` |
+| apt | `sudo apt install [-y] pkgs` | `sudo apt remove [-y] pkgs` | `sudo apt upgrade [-y]` | `sudo apt update` |
+| dnf | `sudo dnf install [-y] pkgs` | `sudo dnf remove [-y] pkgs` | `sudo dnf upgrade [-y]` | `sudo dnf check-update` |
+| zypper | `sudo zypper install [-y] pkgs` | `sudo zypper remove [-y] pkgs` | `sudo zypper update [-y]` | `sudo zypper refresh [-y]` |
+| apk | `sudo apk add [--no-confirm] pkgs` | `sudo apk del [--no-confirm] pkgs` | `sudo apk upgrade [--no-confirm]` | `sudo apk update` |
+| brew | `brew install pkgs` | `brew uninstall pkgs` | `brew upgrade` | `brew update` |
+| scoop | `scoop install pkgs` | `scoop uninstall pkgs` | `scoop update` | writes cached `scoop search` list |
+
+- System package managers use `sudo` with inherited stdio, so the terminal
+  prompts for the user's password (and `yay`/`paru` prompt through their own
+  sudo calls when needed). No password is stored.
+- Pacman AUR helper packages (`paru`, `paru-bin`, `yay`, `yay-bin`) use the
+  previous git-clone + `makepkg -si` flow.
+- Interactive `install`/`remove`/`search` use `fzf` with the same preview command
+  shape as `pm.sh`/`pm.py`.
 
 ### Waybar JSON contract
 
@@ -47,8 +101,9 @@ The cache format is preserved:
 
 ### Manager detection and order
 
-Managers are selected from the commands available in `PATH` and sorted by
-`(priority, name)`, with the same priority-group conflict handling as `pm.py`:
+For `system.update` status collection, managers are selected from the commands
+available in `PATH` and sorted by `(priority, name)`, with the same
+priority-group conflict handling as `pm.py`:
 
 - priority 10: `apt`, `dnf`, `pacman`, `zypper`
 - priority 20: `paru`, `yay` (conflict within the group)
@@ -66,10 +121,10 @@ Managers are selected from the commands available in `PATH` and sorted by
 | dnf | `dnf check-update -q` | non-empty/non-header lines with at least 3 fields and a `.` in the package field |
 | zypper | `zypper list-updates` | same header filtering as the Python backend |
 
-Optimizations over the Python implementation:
+Optimizations:
 
-- All available managers are checked in parallel; output order still matches
-  manager priority/name order.
+- All available managers are checked in parallel; results remain in manager
+  priority/name order.
 - Per-manager timeout defaults to 3 s (`HYDE_UPDATE_MANAGER_TIMEOUT_MS`), and the
   total collection deadline defaults to 5 s (`HYDE_UPDATE_TOTAL_TIMEOUT_MS`).
   Hung children are killed and reported as `0` updates with diagnostics on stderr.
@@ -94,14 +149,16 @@ cd ../..
 
 The install script installs `hyde-system-update` into `~/.local/bin` (pass a
 crate path as its first argument to install from elsewhere).
+`Scripts/install.sh` and `Scripts/restore_cfg.sh` invoke it after deploying
+configs. `rust` is listed in `Scripts/pkg_extra.lst` so fresh installs have
+`cargo` available.
 
-`Scripts/install.sh` and `Scripts/restore_cfg.sh` invoke
-`Scripts/install_system_update.sh` after deploying configs. `rust` is listed in
-`Scripts/pkg_extra.lst` so fresh installs have `cargo` available.
-
-The Python files in `Configs/.local/lib/hyde/` are thin shims that `exec` the
-Rust binary; they are kept only so existing `hyde-shell system.update` /
-`hyde-shell pm.py` entry points continue to resolve through `hyde-shell`.
+`Configs/.local/lib/hyde/system.update` and `pm.sh` are tiny shell entry points
+that exec the Rust binary; the old Python implementation files were removed.
+On upgrades, `Scripts/install_system_update.sh` also deletes stale
+`system.update.py`, `pm.py`, and `package_managers/` copies from
+`~/.local/lib/hyde` once the new entry points are deployed, so an old
+`system.update.py` cannot shadow the extensionless entry point.
 
 ## Benchmark on this machine (2026-12-30)
 

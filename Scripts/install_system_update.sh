@@ -22,4 +22,14 @@ fi
 cargo build --release --manifest-path "${crate_dir}/Cargo.toml"
 mkdir -p "${bin_dir}"
 install -m 0755 "${crate_dir}/target/release/hyde-system-update" "${target_bin}"
+
+# Remove legacy Python entry points once the Rust shims have been deployed so
+# `hyde-shell system.update` resolves the extensionless entry point instead of
+# a stale `system.update.py` left behind by an older HyDE release.
+hyde_lib="${HOME}/.local/lib/hyde"
+if [ -f "${hyde_lib}/system.update" ] || [ -f "${hyde_lib}/pm.sh" ]; then
+	rm -f "${hyde_lib}/system.update.py" "${hyde_lib}/pm.py"
+	rm -rf "${hyde_lib}/package_managers"
+fi
+
 echo "Installed ${target_bin}"

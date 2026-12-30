@@ -1,8 +1,11 @@
-//! Read-only package update checker for HyDE's Waybar `custom/updates` module.
+//! Update checker for HyDE's Waybar `custom/updates` module and Rust
+//! replacement for the Python `system.update.py`, `pm.py`, `package_managers/*`
+//! and shell `pm.sh` helpers.
 //!
-//! The tool replaces the Python `system.update.py` + `pm.py` +
-//! `package_managers/*.py` query path. It never installs, syncs, or upgrades
-//! packages and never requires root.
+//! Status collection is read-only and never requires root. The interactive
+//! `up` action and the `pm` subcommand can install, sync, and upgrade packages
+//! through the configured manager; privileged commands use `sudo` with the
+//! terminal inherited so it prompts for the user's password normally.
 
 use std::env;
 use std::fs;
@@ -12,6 +15,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+mod pm;
 
 const DEFAULT_MANAGER_TIMEOUT_MS: u64 = 3_000;
 const DEFAULT_TOTAL_TIMEOUT_MS: u64 = 5_000;
@@ -72,6 +77,7 @@ const MANAGERS: &[ManagerMeta] = &[
 #[derive(Debug)]
 struct CmdOutput {
     stdout: String,
+    stderr: String,
     timed_out: bool,
 }
 
@@ -181,13 +187,29 @@ fn env_timeout_ms(key: &str, default: u64) -> Duration {
 }
 
 fn run_command(args: &[&str], timeout: Duration) -> Result<CmdOutput, RunError> {
+    run_command_with_locale(args, timeout, true)
+}
+
+fn run_command_preserving_locale(args: &[&str], timeout: Duration) -> Result<CmdOutput, RunError> {
+    run_command_with_locale(args, timeout, false)
+}
+
+fn run_command_with_locale(
+    args: &[&str],
+    timeout: Duration,
+    force_c_locale: bool,
+) -> Result<CmdOutput, RunError> {
     if args.is_empty() {
         return Err(RunError::Spawn("empty command".to_string()));
     }
-    let mut child = Command::new(args[0])
-        .args(&args[1..])
-        .env("LANG", "C")
-        .env("LC_ALL", "C")
+    let mut cmd = Command::new(args[0]);
+    cmd.args(&args[1..]);
+    // Parsed/captured queries use the C locale for stable output; interactive
+    // list/preview commands keep the user's locale (HyDE #2219).
+    if force_c_locale {
+        cmd.env("LANG", "C").env("LC_ALL", "C");
+    }
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -232,6 +254,7 @@ fn run_command(args: &[&str], timeout: Duration) -> Result<CmdOutput, RunError> 
     }
     Ok(CmdOutput {
         stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
         timed_out,
     })
 }
@@ -556,7 +579,13 @@ fn refresh_waybar() {
 fn status_mode() -> i32 {
     let records = collect_records();
     store_records(&records);
-    println!("{}", status_json(&records));
+    let line = status_json(&records);
+    if let Err(err) = writeln!(io::stdout(), "{line}") {
+        if err.kind() != io::ErrorKind::BrokenPipe {
+            eprintln!("[hyde-system-update] could not write status: {err}");
+            return 1;
+        }
+    }
     0
 }
 
@@ -607,8 +636,11 @@ fn show_previews(records: &[UpdateRecord]) {
             continue;
         };
         let timeout = env_timeout_ms("HYDE_UPDATE_MANAGER_TIMEOUT_MS", DEFAULT_MANAGER_TIMEOUT_MS);
-        match run_command(&args, timeout) {
+        match run_command_preserving_locale(&args, timeout) {
             Ok(output) if !output.timed_out => {
+                if !output.stderr.is_empty() {
+                    let _ = io::stderr().write_all(output.stderr.as_bytes());
+                }
                 print!("{}", output.stdout);
             }
             Ok(_) => println!("\x1b[1;31mCould not list updates: timed out\x1b[0m"),
@@ -634,8 +666,43 @@ fn wait_for_enter() {
     let _ = io::stdin().read_line(&mut line);
 }
 
-/// Read-only interactive view. The update-checking tool intentionally does not
-/// install or upgrade packages.
+fn prompt_yes_no(prompt: &str, default_yes: bool) -> bool {
+    let default = if default_yes { "[Y/n]" } else { "[y/N]" };
+    print!("\n{prompt} {default} ");
+    let _ = io::stdout().flush();
+    let mut answer = String::new();
+    if io::stdin().read_line(&mut answer).is_err() {
+        return default_yes;
+    }
+    let answer = answer.trim().to_lowercase();
+    if answer.is_empty() {
+        default_yes
+    } else {
+        matches!(answer.as_str(), "y" | "yes")
+    }
+}
+
+fn run_upgrades(records: &[UpdateRecord]) -> i32 {
+    for record in records {
+        if record.count == 0 {
+            continue;
+        }
+        println!("\n\x1b[1mUpdating {}\x1b[0m", record.name);
+        println!("{}", "~".repeat(60));
+        // The terminal is inherited, so sudo/yay/paru prompt for the user's
+        // password here when needed.
+        match pm::upgrade(&record.name, false) {
+            Ok(0) => {}
+            Ok(code) => return code,
+            Err(message) => {
+                eprintln!("pm: {message}");
+                return 1;
+            }
+        }
+    }
+    0
+}
+
 fn interactive(records: Option<Vec<UpdateRecord>>) -> i32 {
     let records = records.unwrap_or_else(|| {
         let cached = read_records();
@@ -651,9 +718,28 @@ fn interactive(records: Option<Vec<UpdateRecord>>) -> i32 {
     println!();
     print_summary(&records);
     show_previews(&records);
-    println!("\n\x1b[1;33mRead-only update check\x1b[0m — use hyde-shell pm to apply updates.");
+
+    let mut exit_code = 0;
+    let had_updates = total_updates(&records) > 0;
+    let mut did_attempt_upgrade = false;
+    if had_updates {
+        if prompt_yes_no("Apply updates now", true) {
+            did_attempt_upgrade = true;
+            exit_code = run_upgrades(&records);
+        } else {
+            println!("\n\x1b[1;33mSkipped updates.\x1b[0m");
+        }
+    }
+
+    let refreshed = collect_records();
+    store_records(&refreshed);
+    refresh_waybar();
+    if did_attempt_upgrade {
+        println!();
+        print_summary(&refreshed);
+    }
     wait_for_enter();
-    0
+    exit_code
 }
 
 fn launch_interactive(records: Vec<UpdateRecord>) -> i32 {
@@ -676,147 +762,6 @@ fn launch_interactive(records: Vec<UpdateRecord>) -> i32 {
     }
     eprintln!("system_update: xdg-terminal-exec is not available");
     1
-}
-
-fn determine_pm(forced: Option<&str>) -> Result<String, String> {
-    if let Some(name) = forced {
-        if executable_in_path(name).is_none() {
-            return Err(format!("required command '{name}' is not available"));
-        }
-        return Ok(name.to_string());
-    }
-    if let Ok(env_pm) = env::var("PM") {
-        if !env_pm.is_empty() && executable_in_path(&env_pm).is_some() {
-            return Ok(env_pm);
-        }
-    }
-    list_available_managers()
-        .into_iter()
-        .next()
-        .ok_or_else(|| "no supported package manager found".to_string())
-}
-
-fn pm_help(program: &str) {
-    println!(
-        "usage: {program} pm [--pm MANAGER] [--available] [--no-confirm] \
-         {{which,count-updates,list-updates}}"
-    );
-}
-
-fn pm_main(args: &[String]) -> i32 {
-    let program = env::args()
-        .next()
-        .unwrap_or_else(|| "hyde-system-update".to_string());
-    let mut force_pm: Option<String> = None;
-    let mut available = false;
-    let mut action: Option<String> = None;
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
-                pm_help(&program);
-                return 0;
-            }
-            "--no-confirm" => {}
-            "--available" => available = true,
-            "--pm" => {
-                i += 1;
-                if i >= args.len() {
-                    eprintln!("{program} pm: error: argument --pm: expected one argument");
-                    return 2;
-                }
-                force_pm = Some(args[i].clone());
-            }
-            raw if raw.starts_with("--pm=") => {
-                force_pm = Some(raw["--pm=".len()..].to_string());
-            }
-            raw if raw.starts_with('-') => {
-                eprintln!("{program} pm: error: unrecognized arguments: {raw}");
-                return 2;
-            }
-            raw => {
-                if action.is_some() {
-                    eprintln!("{program} pm: error: unrecognized arguments: {raw}");
-                    return 2;
-                }
-                action = Some(raw.to_string());
-            }
-        }
-        i += 1;
-    }
-
-    if available {
-        for manager in list_available_managers() {
-            println!("{manager}");
-        }
-        return 0;
-    }
-
-    let Some(action) = action else {
-        eprintln!("{program} pm: error: the following arguments are required: action");
-        return 2;
-    };
-    let normalized = match action.as_str() {
-        "which" | "w" => "which",
-        "count-updates" | "cu" => "count-updates",
-        "list-updates" | "lu" => "list-updates",
-        other => {
-            eprintln!(
-                "{program} pm: error: action '{other}' is not supported by the read-only update checker"
-            );
-            return 2;
-        }
-    };
-    let manager = match determine_pm(force_pm.as_deref()) {
-        Ok(manager) => manager,
-        Err(message) => {
-            eprintln!("pm: {message}");
-            return 1;
-        }
-    };
-    match normalized {
-        "which" => {
-            println!("{manager}");
-            0
-        }
-        "count-updates" => {
-            let timeout =
-                env_timeout_ms("HYDE_UPDATE_MANAGER_TIMEOUT_MS", DEFAULT_MANAGER_TIMEOUT_MS);
-            match count_updates_for_manager(&manager, timeout) {
-                Ok(count) => {
-                    println!("{}", count.max(0));
-                    0
-                }
-                Err(message) => {
-                    eprintln!("pm: {manager}: {message}");
-                    1
-                }
-            }
-        }
-        "list-updates" => {
-            let Some(cmd) = command_for_list_updates(&manager) else {
-                eprintln!("pm: list-updates is not supported for package manager '{manager}'");
-                return 1;
-            };
-            let timeout =
-                env_timeout_ms("HYDE_UPDATE_MANAGER_TIMEOUT_MS", DEFAULT_MANAGER_TIMEOUT_MS);
-            match run_command(&cmd, timeout) {
-                Ok(output) if !output.timed_out => {
-                    print!("{}", output.stdout);
-                    0
-                }
-                Ok(_) => {
-                    eprintln!("pm: {manager}: timed out");
-                    1
-                }
-                Err(err) => {
-                    eprintln!("pm: {manager}: {err}");
-                    1
-                }
-            }
-        }
-        _ => 2,
-    }
 }
 
 fn system_update_main(args: &[String]) -> i32 {
@@ -854,7 +799,7 @@ fn system_update_main(args: &[String]) -> i32 {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let code = if args.first().map(String::as_str) == Some("pm") {
-        pm_main(&args[1..])
+        pm::pm_main(&args[1..])
     } else {
         system_update_main(&args)
     };

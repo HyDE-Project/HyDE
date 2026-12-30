@@ -118,9 +118,308 @@ fn pm_available_and_count_updates_work() {
     assert!(count.status.success());
     assert_eq!(String::from_utf8_lossy(&count.stdout), "2\n");
 
-    let unsupported = run_with_path(&["pm", "upgrade"], &bin, &runtime, &[]);
+    let unsupported = run_with_path(&["pm", "not-a-command"], &bin, &runtime, &[]);
     assert_eq!(unsupported.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("read-only"));
+    assert!(String::from_utf8_lossy(&unsupported.stderr).contains("invalid <command>"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pm_mutating_actions_ask_for_password_and_forward_args() {
+    let root = temp_dir("pm-mutate");
+    let bin = root.join("bin");
+    let runtime = root.join("run");
+    let log = root.join("log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+
+    let sudo_log = log.clone();
+    write_fake_command(
+        &bin,
+        "sudo",
+        &format!(
+            "printf 'password: ' >&2\n\
+             read -r pass\n\
+             if [ \"$pass\" != \"secret\" ]; then echo 'bad password' >&2; exit 1; fi\n\
+             printf 'sudo:%s\\n' \"$*\" >> '{}'",
+            sudo_log.display()
+        ),
+    );
+    write_fake_command(
+        &bin,
+        "pacman",
+        &format!("printf 'pacman:%s\\n' \"$*\" >> '{}'", sudo_log.display()),
+    );
+    write_fake_command(
+        &bin,
+        "yay",
+        &format!("printf 'yay:%s\\n' \"$*\" >> '{}'", sudo_log.display()),
+    );
+    write_fake_command(
+        &bin,
+        "flatpak",
+        &format!("printf 'flatpak:%s\\n' \"$*\" >> '{}'", sudo_log.display()),
+    );
+
+    let run_mutating = |args: &[&str], input: &[u8]| {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hyde-system-update"))
+            .args(args)
+            .env("PATH", &bin)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    for (args, input) in [
+        (
+            vec!["pm", "--pm", "pacman", "install", "foo", "--no-confirm"],
+            "secret\n",
+        ),
+        (
+            vec!["pm", "--pm", "pacman", "upgrade", "--no-confirm"],
+            "secret\nsecret\n",
+        ),
+        (
+            vec!["pm", "--pm", "pacman", "fetch", "--no-confirm"],
+            "secret\n",
+        ),
+    ] {
+        let output = run_mutating(&args, input.as_bytes());
+        assert!(
+            output.status.success(),
+            "args={args:?} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("password:"),
+            "sudo prompt was not shown for {args:?}"
+        );
+    }
+    for args in [
+        vec!["pm", "--pm", "yay", "upgrade", "--no-confirm"],
+        vec![
+            "pm",
+            "--pm",
+            "flatpak",
+            "install",
+            "org.foo.Bar",
+            "--no-confirm",
+        ],
+    ] {
+        let output = run_with_path(&args, &bin, &runtime, &[]);
+        assert!(
+            output.status.success(),
+            "args={args:?} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let logged = fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains("sudo:pacman -S --needed --noconfirm foo"),
+        "{logged}"
+    );
+    assert!(logged.contains("sudo:pacman -Syu --noconfirm"), "{logged}");
+    assert!(logged.contains("sudo:pacman -Sy --noconfirm"), "{logged}");
+    assert!(logged.contains("yay:-Sy --noconfirm"), "{logged}");
+    assert!(logged.contains("yay:-Su --noconfirm"), "{logged}");
+    assert!(
+        logged.contains("flatpak:install -y org.foo.Bar"),
+        "{logged}"
+    );
+
+    // Wrong password must fail instead of silently upgrading.
+    let bad = {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hyde-system-update"))
+            .args(["pm", "--pm", "pacman", "upgrade"])
+            .env("PATH", &bin)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"wrong\n").unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("bad password"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pm_detection_order_and_query_exit_codes_match_pm_sh() {
+    let root = temp_dir("pm-query");
+    let bin = root.join("bin");
+    let runtime = root.join("run");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+
+    write_fake_command(
+        &bin,
+        "pacman",
+        "case \"$1\" in -Q) [ \"$2\" = \"installed-pkg\" ] && exit 0 || exit 1 ;; *) exit 2 ;; esac",
+    );
+    write_fake_command(&bin, "yay", "exit 0");
+    write_fake_command(&bin, "flatpak", "exit 0");
+
+    // Old pm.sh selected AUR helpers before pacman.
+    let which = run_with_path(&["pm", "which"], &bin, &runtime, &[]);
+    assert!(which.status.success());
+    assert_eq!(String::from_utf8_lossy(&which.stdout), "yay\n");
+
+    let installed = run_with_path(
+        &["pm", "--pm", "pacman", "pq", "installed-pkg"],
+        &bin,
+        &runtime,
+        &[],
+    );
+    assert!(installed.status.success());
+    assert_eq!(String::from_utf8_lossy(&installed.stdout), "Installed\n");
+
+    let missing = run_with_path(
+        &["pm", "--pm", "pacman", "pq", "missing-pkg"],
+        &bin,
+        &runtime,
+        &[],
+    );
+    assert_eq!(missing.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&missing.stdout), "Not installed\n");
+
+    // "help" after an action is a package name, not the help subcommand.
+    let install_help = {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_hyde-system-update"))
+            .args(["pm", "--pm", "yay", "install", "help", "--no-confirm"])
+            .env("PATH", &bin)
+            .env("XDG_RUNTIME_DIR", &runtime)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"").unwrap();
+        child.wait_with_output().unwrap()
+    };
+    // Fake yay exits 0 and prints nothing; help output would include "Usage:".
+    assert!(install_help.status.success());
+    assert!(!String::from_utf8_lossy(&install_help.stdout).contains("Usage:"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pm_preserves_locale_for_interactive_commands_and_uses_c_for_captured() {
+    let root = temp_dir("pm-locale");
+    let bin = root.join("bin");
+    let runtime = root.join("run");
+    let log = root.join("log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+
+    let sudo_log = log.clone();
+    write_fake_command(
+        &bin,
+        "sudo",
+        &format!(
+            "printf 'sudo:%s|%s|%s\\n' \"$LANG\" \"$LC_ALL\" \"$*\" >> '{}'",
+            sudo_log.display()
+        ),
+    );
+    let pacman_log = log.clone();
+    write_fake_command(
+        &bin,
+        "pacman",
+        &format!(
+            "printf 'pacman:%s|%s|%s\\n' \"$LANG\" \"$LC_ALL\" \"$*\" >> '{}'\n\
+             case \"$1\" in -Qu) printf 'a 1 -> 2\\nb 1 -> 2\\n' ;; esac",
+            pacman_log.display()
+        ),
+    );
+    let apt_log = log.clone();
+    write_fake_command(
+        &bin,
+        "apt",
+        &format!(
+            "printf 'apt:%s|%s|%s\\n' \"$LANG\" \"$LC_ALL\" \"$*\" >> '{}'",
+            apt_log.display()
+        ),
+    );
+    let apk_log = log.clone();
+    write_fake_command(
+        &bin,
+        "apk",
+        &format!(
+            "printf 'apk:%s|%s|%s\\n' \"$LANG\" \"$LC_ALL\" \"$*\" >> '{}'",
+            apk_log.display()
+        ),
+    );
+
+    let locale = [("LANG", "fr_FR.UTF-8"), ("LC_ALL", "fr_FR.UTF-8")];
+    let install = run_with_path(
+        &["pm", "--pm", "pacman", "install", "foo"],
+        &bin,
+        &runtime,
+        &locale,
+    );
+    assert!(install.status.success());
+
+    let count = run_with_path(
+        &["pm", "--pm", "pacman", "count-updates"],
+        &bin,
+        &runtime,
+        &locale,
+    );
+    assert!(count.status.success());
+    assert_eq!(String::from_utf8_lossy(&count.stdout), "2\n");
+
+    // `sync` is an alias for fetch; apt/apk refresh commands must not receive
+    // confirmation flags from --no-confirm.
+    let apt_sync = run_with_path(
+        &["pm", "--pm", "apt", "sync", "--no-confirm"],
+        &bin,
+        &runtime,
+        &locale,
+    );
+    assert!(apt_sync.status.success());
+    let apk_sync = run_with_path(
+        &["pm", "--pm", "apk", "sync", "--no-confirm"],
+        &bin,
+        &runtime,
+        &locale,
+    );
+    assert!(apk_sync.status.success());
+
+    let logged = fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains("sudo:fr_FR.UTF-8|fr_FR.UTF-8|pacman -S --needed foo"),
+        "{logged}"
+    );
+    assert!(logged.contains("pacman:C|C|-Qu"), "{logged}");
+    assert!(
+        logged.contains("sudo:fr_FR.UTF-8|fr_FR.UTF-8|apt update"),
+        "{logged}"
+    );
+    assert!(
+        logged.contains("sudo:fr_FR.UTF-8|fr_FR.UTF-8|apk update"),
+        "{logged}"
+    );
+
+    let help = run_with_path(&["pm", "h"], &bin, &runtime, &[]);
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage:"));
 
     fs::remove_dir_all(root).unwrap();
 }
