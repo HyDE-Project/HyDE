@@ -562,12 +562,21 @@ fn timeout_kills_process_group_descendants_without_exec() {
     let root = temp_dir("timeout-group");
     let bin = root.join("bin");
     let runtime = root.join("run");
+    let pid_file = root.join("descendant.pid");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&runtime).unwrap();
 
-    // The child shell does not exec sleep, so the sleep process is a
-    // descendant in the manager's process group and inherits the pipes.
-    write_fake_command(&bin, "pacman", "/bin/sh -c '/bin/sleep 0.8; exit 0'");
+    // The manager script does not exec sleep: its child shell records its pid
+    // and execs sleep, leaving a descendant in the manager's process group
+    // that inherits the pipes.
+    write_fake_command(
+        &bin,
+        "pacman",
+        &format!(
+            "/bin/sh -c 'echo $$ > \"{}\"; exec /bin/sleep 5'",
+            pid_file.display()
+        ),
+    );
     write_fake_command(
         &bin,
         "flatpak",
@@ -593,6 +602,70 @@ fn timeout_kills_process_group_descendants_without_exec() {
         "{\"text\": \"\u{f0baf} 1\", \"tooltip\": \"Updates 1\\npacman: 0\\nflatpak: 1\", \"class\": \"updates\"}\n"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("pacman: timed out"));
+
+    let pid = fs::read_to_string(&pid_file)
+        .expect("descendant should record its pid")
+        .trim()
+        .parse::<u32>()
+        .expect("descendant pid should be numeric");
+    let mut exited = false;
+    for _ in 0..100 {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        let state = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next());
+        if stat.is_empty() || matches!(state, Some("Z") | Some("X")) {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if !exited {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    }
+    assert!(exited, "descendant process {pid} survived timeout");
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn child_with_lingering_stdout_holder_is_reported_as_failure() {
+    let root = temp_dir("timeout-lingering-stdout");
+    let bin = root.join("bin");
+    let runtime = root.join("run");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&runtime).unwrap();
+
+    // The manager exits successfully after printing its result, but leaves a
+    // background helper holding stdout open past the bounded drain window.
+    write_fake_command(
+        &bin,
+        "pacman",
+        "printf 'pkg 1 -> 2\\n'; /bin/sleep 0.4 & exit 0",
+    );
+
+    let count = run_with_path(
+        &["pm", "--pm", "pacman", "count-updates"],
+        &bin,
+        &runtime,
+        &[],
+    );
+    assert_eq!(count.status.code(), Some(1));
+    assert!(count.stdout.is_empty());
+    let err = String::from_utf8_lossy(&count.stderr);
+    assert!(err.contains("did not close its output streams"), "{err}");
+
+    let status = run_with_path(&[], &bin, &runtime, &[]);
+    assert!(status.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&status.stdout),
+        "{\"text\": \"\", \"tooltip\": \"\u{f058} Packages are up to date\", \"class\": \"up-to-date\"}\n"
+    );
+    let status_err = String::from_utf8_lossy(&status.stderr);
+    assert!(
+        status_err.contains("pacman: pacman did not close its output streams"),
+        "{status_err}"
+    );
 
     fs::remove_dir_all(root).unwrap();
 }

@@ -124,6 +124,12 @@ impl std::fmt::Display for RunError {
     }
 }
 
+enum PipeEvent {
+    Data(bool, Vec<u8>),
+    Eof(bool),
+    Error(bool, String),
+}
+
 fn executable_in_path(name: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
     for dir in env::split_paths(&path) {
@@ -252,20 +258,10 @@ fn run_command_with_locale(
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
-    let (pipe_tx, pipe_rx) = mpsc::channel::<(bool, Vec<u8>)>();
-    {
-        let tx = pipe_tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send((false, read_all(stdout_pipe)));
-        });
-    }
-    {
-        let tx = pipe_tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send((true, read_all(stderr_pipe)));
-        });
-    }
-    drop(pipe_tx);
+    let (pipe_tx, pipe_rx) = mpsc::channel::<PipeEvent>();
+    spawn_pipe_reader(false, stdout_pipe, pipe_tx.clone());
+    spawn_pipe_reader(true, stderr_pipe, pipe_tx);
+    // Drop the last sender so the main thread sees disconnection if readers exit.
 
     let start = Instant::now();
     let mut timed_out = false;
@@ -297,28 +293,53 @@ fn run_command_with_locale(
     }
 
     // A descendant that escaped the process group can hold the pipes open.
-    // Collect whatever the readers produced within a short bound, then stop
-    // waiting instead of joining them indefinitely.
+    // Drain whatever the readers already received within a short bound. Bytes
+    // are streamed as they arrive, so a partial result is retained; if stdout
+    // or stderr never reaches EOF on a non-timed-out run, treat the query as
+    // failed rather than silently discarding output and reporting success.
     let drain_deadline = Instant::now() + Duration::from_millis(50);
     let mut stdout_bytes = Vec::new();
     let mut stderr_bytes = Vec::new();
-    let mut got_stdout = false;
-    let mut got_stderr = false;
-    while !(got_stdout && got_stderr) {
+    let mut got_stdout_eof = false;
+    let mut got_stderr_eof = false;
+    let mut read_error: Option<String> = None;
+    while !(got_stdout_eof && got_stderr_eof) {
         let remaining = drain_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
         match pipe_rx.recv_timeout(remaining) {
-            Ok((false, bytes)) => {
-                stdout_bytes = bytes;
-                got_stdout = true;
+            Ok(PipeEvent::Data(false, bytes)) => stdout_bytes.extend_from_slice(&bytes),
+            Ok(PipeEvent::Data(true, bytes)) => stderr_bytes.extend_from_slice(&bytes),
+            Ok(PipeEvent::Eof(false)) => got_stdout_eof = true,
+            Ok(PipeEvent::Eof(true)) => got_stderr_eof = true,
+            Ok(PipeEvent::Error(is_stderr, message)) => {
+                if is_stderr {
+                    got_stderr_eof = true;
+                } else {
+                    got_stdout_eof = true;
+                }
+                if read_error.is_none() {
+                    read_error = Some(message);
+                }
             }
-            Ok((true, bytes)) => {
-                stderr_bytes = bytes;
-                got_stderr = true;
-            }
-            Err(_) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    if !timed_out {
+        if !got_stdout_eof || !got_stderr_eof {
+            return Err(RunError::Io(format!(
+                "{} did not close its output streams",
+                args[0]
+            )));
+        }
+        if let Some(message) = read_error {
+            return Err(RunError::Io(format!(
+                "could not read output from {}: {message}",
+                args[0]
+            )));
         }
     }
 
@@ -334,13 +355,39 @@ fn run_command_with_locale(
     })
 }
 
-fn read_all<R: Read>(pipe: Option<R>) -> Vec<u8> {
-    let Some(mut pipe) = pipe else {
-        return Vec::new();
-    };
-    let mut buf = Vec::new();
-    let _ = pipe.read_to_end(&mut buf);
-    buf
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    is_stderr: bool,
+    pipe: Option<R>,
+    tx: mpsc::Sender<PipeEvent>,
+) {
+    thread::spawn(move || {
+        let Some(mut pipe) = pipe else {
+            let _ = tx.send(PipeEvent::Eof(is_stderr));
+            return;
+        };
+        let mut buf = [0u8; 8192];
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) => {
+                    let _ = tx.send(PipeEvent::Eof(is_stderr));
+                    break;
+                }
+                Ok(n) => {
+                    if tx
+                        .send(PipeEvent::Data(is_stderr, buf[..n].to_vec()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    let _ = tx.send(PipeEvent::Error(is_stderr, err.to_string()));
+                    break;
+                }
+            }
+        }
+    });
 }
 
 fn count_non_empty_lines(output: &str) -> i64 {
@@ -831,14 +878,26 @@ fn interactive(records: Option<Vec<UpdateRecord>>) -> i32 {
         }
     }
 
-    if did_attempt_upgrade {
+    let final_records = if did_attempt_upgrade {
         let refreshed = collect_records();
         println!();
         print_summary(&refreshed);
-    }
-    wait_for_enter();
-    let final_records = collect_records();
+        refreshed
+    } else {
+        collect_records()
+    };
+
+    // Persist the refreshed counts and signal Waybar before blocking on the
+    // close prompt, so closing the terminal cannot leave a stale cache/badge.
     store_records(&final_records);
+    refresh_waybar();
+
+    wait_for_enter();
+
+    // Keep the post-prompt refresh so changes made while the terminal stayed
+    // open are still reflected when it closes.
+    let after_enter = collect_records();
+    store_records(&after_enter);
     refresh_waybar();
     exit_code
 }

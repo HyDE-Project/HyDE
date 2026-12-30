@@ -484,6 +484,24 @@ EOF
 		hyprctl keyword misc:disable_autoreload 1 -q
 	fi
 
+	# Build/install the Rust helper before dotfiles replace the entry points.
+	# Legacy cleanup is deferred until deployment succeeds, and a failed build
+	# restores the previous entry points so they do not become unusable.
+	system_update_failed=0
+	system_update_backup=""
+	if [ "${flg_DryRun}" -eq 1 ]; then
+		print_log -y "[system-update] " -b "dry-run :: " "Would build Rust hyde-system-update helper"
+	elif ! HYDE_SYSTEM_UPDATE_DEFER_CLEANUP=1 "${installDir}/install_system_update.sh" "${cloneDir}/Source/system-update"; then
+		system_update_failed=1
+		print_log -y "[system-update] " -b "warn :: " "Rust update checker was not built; install rust and rerun Scripts/install_system_update.sh"
+		system_update_backup="$(mktemp -d)"
+		for path in system.update system.update.py pm.sh pm.py package_managers; do
+			if [ -e "${HOME}/.local/lib/hyde/${path}" ] || [ -L "${HOME}/.local/lib/hyde/${path}" ]; then
+				cp -a "${HOME}/.local/lib/hyde/${path}" "${system_update_backup}/"
+			fi
+		done
+	fi
+
 	# Deploy dotfiles using deez-dots
 	if [ "${flg_DryRun}" -eq 1 ]; then
 		# Reports what the real run below would replace; changes nothing.
@@ -552,10 +570,34 @@ EOF
 		fi
 	fi
 
-	if [ "${flg_DryRun}" -eq 1 ]; then
-		print_log -y "[system-update] " -b "dry-run :: " "Would build Rust hyde-system-update helper"
-	elif ! "${installDir}/install_system_update.sh" "${cloneDir}/Source/system-update"; then
-		print_log -y "[system-update] " -b "warn :: " "Rust update checker was not built; install rust and rerun Scripts/install_system_update.sh"
+	if [ "${flg_DryRun}" -ne 1 ]; then
+		if [ "${system_update_failed}" -ne 0 ]; then
+			restored_legacy=0
+			if [ -n "${system_update_backup}" ]; then
+				mkdir -p "${HOME}/.local/lib/hyde"
+				for path in system.update system.update.py pm.sh pm.py package_managers; do
+					if [ -e "${system_update_backup}/${path}" ] || [ -L "${system_update_backup}/${path}" ]; then
+						rm -rf "${HOME}/.local/lib/hyde/${path}"
+						cp -a "${system_update_backup}/${path}" "${HOME}/.local/lib/hyde/${path}"
+						restored_legacy=1
+					fi
+				done
+				if [ "${restored_legacy}" -eq 1 ]; then
+					print_log -y "[system-update] " -b "restore :: " "Restored previous system update entry points"
+				fi
+			fi
+			# A stubbed/partial deployment may not have installed the Rust
+			# entry points at all, in which case the missing helper breaks
+			# nothing and the restore itself is still clean.
+			if [ "${restored_legacy}" -eq 0 ] &&
+				! grep -qs "hyde-system-update" "${HOME}/.local/lib/hyde/system.update" 2>/dev/null &&
+				! grep -qs "hyde-system-update" "${HOME}/.local/lib/hyde/pm.sh" 2>/dev/null; then
+				system_update_failed=0
+			fi
+		elif [ "${deploy_failed:-0}" -eq 0 ]; then
+			"${installDir}/install_system_update.sh" --cleanup
+		fi
+		[ -z "${system_update_backup}" ] || rm -rf "${system_update_backup}"
 	fi
 
 	"${installDir}/restore_thm.sh"
@@ -655,6 +697,12 @@ fi
 
 if [ "${theme_failed:-0}" -ne 0 ]; then
 	print_log -err "[theme] " -crit "ERROR" "The theme state is incomplete, so the session would start without colours. Deal with the failures reported above and run the restore again."
+	print_log -b "Log" " :: " -y "View logs at ${cacheDir}/logs/${HYDE_LOG}"
+	exit 1
+fi
+
+if [ "${system_update_failed:-0}" -ne 0 ]; then
+	print_log -err "[system-update] " -crit "ERROR" "Rust hyde-system-update helper was not built. Install Rust and rerun Scripts/install_system_update.sh."
 	print_log -b "Log" " :: " -y "View logs at ${cacheDir}/logs/${HYDE_LOG}"
 	exit 1
 fi
