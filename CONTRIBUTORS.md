@@ -11,7 +11,6 @@ This file lists the contributors to the HyDE project and their roles.
 _These contributors help with code review, triaging, and development._
 
 - [@dieBakterie](https://github.com/dieBakterie)
-- [@richen604](https://github.com/richen604)
 - [@Senshi111](https://github.com/Senshi111)
 - [@T-Crypt](https://github.com/T-Crypt)
 - [@Guillaumecoi](https://github.com/Guillaumecoi)

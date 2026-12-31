@@ -66,8 +66,6 @@ Tam not için bu bağlantıya göz atın:
 
 Kurulum betiği (script), minimal [Arch Linux](https://wiki.archlinux.org/title/Arch_Linux) kurulumu için tasarlanmıştır, ancak **bazı** [Arch tabanlı dağıtımlarda](https://wiki.archlinux.org/title/Arch-based_distributions) da çalışabilir. HyDE'yi başka bir [DE](https://wiki.archlinux.org/title/Desktop_environment)/[WM](https://wiki.archlinux.org/title/Window_manager) ile birlikte kurmak mümkün olsa da, bu kurulumun büyük ölçüde özelleştirilmiş olması nedeniyle [GTK](https://wiki.archlinux.org/title/GTK)/[Qt](https://wiki.archlinux.org/title/Qt) temalarınız, [Shell](https://wiki.archlinux.org/title/Command-line_shell), [SDDM](https://wiki.archlinux.org/title/SDDM), [GRUB](https://wiki.archlinux.org/title/GRUB) vb. ile **çakışabilir** ve riski size aittir.
 
-NixOS desteği için ayrı bir proje yürütülmektedir @ [Hydenix](https://github.com/richen604/hydenix/tree/main)
-
 > [!IMPORTANT]
 > Kurulum komut dosyası NVIDIA kartını otomatik olarak algılar ve çekirdeğiniz için nvidia-open-dkms sürücülerini yükler.
 > Lütfen NVIDIA kartınızın sağlanan listede yer alan dkms sürücülerini desteklediğinden emin olun. [here](https://wiki.archlinux.org/title/NVIDIA).
