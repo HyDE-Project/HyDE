@@ -281,7 +281,7 @@ if exists('g:loaded_wallbash') | finish | endif
 
       " Specific menu highlight groups
       hi WhichKey guifg=#293652 guibg=NONE gui=NONE cterm=NONE
-      hi WhichKeySeperator guifg=#2D4E5B guibg=NONE gui=NONE cterm=NONE
+      hi WhichKeySeparator guifg=#2D4E5B guibg=NONE gui=NONE cterm=NONE
       hi WhichKeyGroup guifg=#4B5C7D guibg=NONE gui=NONE cterm=NONE
       hi WhichKeyDesc guifg=#3A4A6B guibg=NONE gui=NONE cterm=NONE
       hi WhichKeyFloat guibg=#FFFFFF guifg=NONE gui=NONE cterm=NONE

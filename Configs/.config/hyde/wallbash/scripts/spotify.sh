@@ -48,6 +48,17 @@ configure_spicetify() {
 cacheDir="${cacheDir:-$XDG_CACHE_HOME/hyde}"
 shareDir=${XDG_DATA_HOME:-$HOME/.local/share}
 
+# The official installer puts spicetify in ~/.spicetify and adds that to PATH in
+# the shell rc file only, which the session that runs wallbash never reads.
+if ! command -v spicetify &>/dev/null && [ -x "$HOME/.spicetify/spicetify" ]; then
+    export PATH="$PATH:$HOME/.spicetify"
+fi
+
+if ! command -v spicetify &>/dev/null; then
+    print_log -sec "Spotify" -err "spicetify" "not found in PATH or ~/.spicetify, skipping"
+    exit 1
+fi
+
 if [ -n "${SPOTIFY_PATH}" ]; then
     spotify_path="${SPOTIFY_PATH}"
     cat <<EOF

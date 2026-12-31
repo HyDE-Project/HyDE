@@ -345,13 +345,13 @@ list_contains() {
 
 # Parse all config files and populate $XTE__ENTRY_IDS with read desktop entry IDs
 read_config_paths() {
-	# All config files are read immediatelly, rather than on demand, even if it's more IO intensive
+	# All config files are read immediately, rather than on demand, even if it's more IO intensive
 	# This way all IDs are already known, and in order of preference, before iterating over them
 	IFS=':'
 	for xte__config_path in ${XTE__CONFIGS}; do
 		IFS=$XTE__OIFS
 		debug "reading config '$xte__config_path'"
-		# Nonexistant file is not an error
+		# Nonexistent file is not an error
 		[ -f "$xte__config_path" ] || continue
 		# Let `read` trim leading/trailing whitespace from the line
 		while read -r xte__line; do
@@ -720,7 +720,7 @@ de_strip_fields() {
 			return 1
 			;;
 		*)
-			debug "injector keeped: '$xte__arg'"
+			debug "injector kept: '$xte__arg'"
 			xte__exec_usep=${xte__exec_usep}${xte__exec_usep:+$XTE__USEP}${xte__arg}
 			;;
 		esac
@@ -776,7 +776,7 @@ find_entry_paths() {
 			debug "entry '${xte__entry_id}' was excluded from fallback"
 			continue
 		fi
-		# Add as a fallback ID regardles if it's a duplicate
+		# Add as a fallback ID regardless if it's a duplicate
 		XTE__FALLBACK_ENTRY_IDS=${xte__entry_id}${XTE__FALLBACK_ENTRY_IDS:+${XTE__LF}${XTE__FALLBACK_ENTRY_IDS}}
 		debug "added fallback ID '$xte__entry_id'"
 	done <<- EOE
