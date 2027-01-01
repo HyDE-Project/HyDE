@@ -57,7 +57,7 @@ if [ -z "$wallbashImg" ] || [ ! -f "$wallbashImg" ]; then
     exit 1
 fi
 if ! magick -ping "$wallbashImg" -format "%t" info: &> /dev/null; then
-    echo "Error: Unsuppoted image format $wallbashImg"
+    echo "Error: Unsupported image format $wallbashImg"
     exit 1
 fi
 echo -e "wallbash $colorProfile profile :: $sortMode :: Colors $wallbashColors :: Fuzzy $wallbashFuzz :: \"$wallbashOut\""

@@ -193,4 +193,4 @@ hyde.config.start = hyde.config.start or {}
 --
 -- Bad: do not reassign hyde.config to a new table.
 -- This file establishes defaults and merge behavior, so keep the table object intact.
--- Devs! Defualts are in `variables.lua`! Do not set defaults here, only in `variables.lua`! This file is for merge behavior and helper functions!
+-- Devs! Defaults are in `variables.lua`! Do not set defaults here, only in `variables.lua`! This file is for merge behavior and helper functions!

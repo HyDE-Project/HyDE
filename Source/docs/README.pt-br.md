@@ -66,8 +66,6 @@ Confira a nota completa:
 O script de instalação foi desenvolvido para uma instalação mínima do [Arch Linux](https://wiki.archlinux.org/title/Arch_Linux), mas **pode** funcionar em algumas [distros baseadas no Arch](https://wiki.archlinux.org/title/Arch-based_distributions).
 Embora instalar o HyDE com outro [ambiente desktop (DE)](https://wiki.archlinux.org/title/Desktop_environment) ou [gerenciador de janela (WM)](https://wiki.archlinux.org/title/Window_manager) deva funcionar, devido à sua configuração altamente personalizada, isso **pode** causar conflitos com os temas do seu [GTK](https://wiki.archlinux.org/title/GTK)/[Qt](https://wiki.archlinux.org/title/Qt), [Shell](https://wiki.archlinux.org/title/Command-line_shell), [SDDM](https://wiki.archlinux.org/title/SDDM), [GRUB](https://wiki.archlinux.org/title/GRUB), etc. o que será por sua conta e risco.
 
-Para o suporte a NixOS, existe um projeto separado sendo mantido em @ [Hydenix](https://github.com/richen604/hydenix/tree/main)
-
 > [!IMPORTANT]
 > O script de instalação detectará automaticamente uma placa NVIDIA e escolherá uma trilha de driver DKMS compatível com o seu kernel.
 > Placas mais novas podem usar `nvidia-dkms` / `nvidia-open-dkms`, enquanto placas legadas devem ser verificadas antes em [`Scripts/nvidia-db/`](../../Scripts/nvidia-db/).
