@@ -1030,20 +1030,27 @@ fn wait_for_enter() {
     let _ = io::stdin().read_line(&mut line);
 }
 
-fn prompt_yes_no(prompt: &str, default_yes: bool) -> bool {
-    let default = if default_yes { "[Y/n]" } else { "[y/N]" };
-    print!("\n{prompt} {default} ");
-    let _ = io::stdout().flush();
-    let mut answer = String::new();
-    if io::stdin().read_line(&mut answer).is_err() {
-        return default_yes;
-    }
+fn parse_yes_no(answer: &str, default_yes: bool) -> bool {
     let answer = answer.trim().to_lowercase();
     if answer.is_empty() {
         default_yes
     } else {
         matches!(answer.as_str(), "y" | "yes")
     }
+}
+
+fn prompt_yes_no(prompt: &str, default_yes: bool) -> bool {
+    let default = if default_yes { "[Y/n]" } else { "[y/N]" };
+    print!("\n{prompt} {default} ");
+    let _ = io::stdout().flush();
+    let mut answer = String::new();
+    // EOF (closed stdin) or a read error must never confirm: only an actual
+    // Enter keypress (a newline was read) may take the default.
+    match io::stdin().read_line(&mut answer) {
+        Ok(0) | Err(_) => return false,
+        Ok(_) => {}
+    }
+    parse_yes_no(&answer, default_yes)
 }
 
 fn run_upgrades(records: &[UpdateRecord]) -> i32 {
@@ -1190,6 +1197,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yes_no_prompt_never_confirms_without_explicit_input() {
+        // Bare Enter takes the default; anything else must be explicit.
+        assert!(parse_yes_no("\n", true));
+        assert!(!parse_yes_no("\n", false));
+        assert!(parse_yes_no("y\n", false));
+        assert!(parse_yes_no("YES\n", false));
+        assert!(!parse_yes_no("n\n", true));
+        assert!(!parse_yes_no("garbage\n", true));
+    }
 
     #[test]
     fn resolves_arch_managers_like_python() {

@@ -287,9 +287,7 @@ fn install_aur_helper(helper: &str, no_confirm: bool) -> Result<i32, String> {
     if code != 0 {
         return Ok(code);
     }
-    let temp = env::temp_dir().join(format!("hyde-pm-{helper}-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&temp);
-    fs::create_dir_all(&temp).map_err(|err| format!("could not create temp dir: {err}"))?;
+    let temp = create_private_temp_dir(helper)?;
     let repo_url = format!("https://aur.archlinux.org/{helper}.git");
     let repo_path = temp.join(helper);
     let code = run_inherit(
@@ -316,6 +314,41 @@ fn install_aur_helper(helper: &str, no_confirm: bool) -> Result<i32, String> {
         .map_err(|err| format!("could not run makepkg: {err}"))?;
     let _ = fs::remove_dir_all(&temp);
     Ok(status.code().unwrap_or(1))
+}
+
+/// Create a fresh, private build directory for an AUR helper.
+///
+/// The name carries a random suffix and creation uses `create_dir` (which
+/// fails if the path already exists, including as a pre-planted symlink),
+/// retrying with a new suffix instead of deleting whatever is there. On Unix
+/// the directory is mode 0700 so other users cannot tamper with the clone
+/// that `makepkg` will execute.
+fn create_private_temp_dir(helper: &str) -> Result<PathBuf, String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    for attempt in 0..16u32 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut seed = nanos ^ ((std::process::id() as u128) << 64) ^ (attempt as u128);
+        // xorshift128-style scramble so the suffix is not guessable from time+pid.
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let path = env::temp_dir().join(format!("hyde-pm-{helper}-{seed:032x}"));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("could not create temp dir: {err}")),
+        }
+    }
+    Err("could not create temp dir: too many collisions".to_string())
 }
 
 fn install(manager: &str, packages: &[String], no_confirm: bool) -> Result<i32, String> {
@@ -1314,5 +1347,26 @@ pub(crate) fn pm_main(args: &[String]) -> i32 {
     match result {
         Ok(code) => code,
         Err(message) => die(&message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_temp_dir_is_unique_and_owner_only() {
+        let a = create_private_temp_dir("yay").expect("first temp dir");
+        let b = create_private_temp_dir("yay").expect("second temp dir");
+        assert_ne!(a, b);
+        assert!(a.is_dir() && b.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        let _ = fs::remove_dir_all(&a);
+        let _ = fs::remove_dir_all(&b);
     }
 }
