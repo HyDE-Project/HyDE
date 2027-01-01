@@ -747,7 +747,9 @@ fn status_serves_stale_cache_and_revalidates_in_background() {
     let deadline = Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let cached = fs::read_to_string(&cache_path).unwrap();
-        if cached.contains("\"count\": 2") {
+        // The cache is written before the refresh signals Waybar and
+        // drops its lock, so wait for both before asserting.
+        if cached.contains("\"count\": 2") && !runtime.join("hyde/update_refresh.lock").exists() {
             break;
         }
         assert!(Instant::now() < deadline, "cache never refreshed: {cached}");

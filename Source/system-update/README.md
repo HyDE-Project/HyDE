@@ -14,9 +14,13 @@ manager wrapper previously implemented by Python `system.update.py`, `pm.py`,
     the cached counts immediately and, when the cache is older than
     `HYDE_UPDATE_REFRESH_STALE_SECS` (default 3600), spawns a detached
     background refresh that revalidates with real syncs (see below), rewrites
-    the cache, and signals Waybar (`RTMIN+20`) to redraw. The printed value can
-    therefore be up to the stale window plus one refresh old, but it never
-    waits on the network. Without a cache it collects once, fresh, under the
+    the cache, and signals Waybar (`RTMIN+20`) to redraw. Expiry is only
+    checked when `status` is invoked, so how old the printed value can get
+    also depends on the caller's interval (the shipped Waybar module calls
+    it every 86400 s; the refresh's signal redraws it sooner once fresh
+    counts land). It never waits on the network. Local-only writes (the
+    interactive view, copying cached records) never renew the cache's
+    freshness stamp; only a fresh collection does. Without a cache it collects once, fresh, under the
     fresh timeout caps, writes the cache, and prints one JSON object.
   - Also accepts the descriptive `every <interval>` form as a no-op status alias.
 - `hyde-system-update up`
@@ -152,7 +156,9 @@ Optimizations:
   (reclaimed after 600 s if abandoned), runs each manager in parallel with
   fresh timeouts (20 s per manager / 45 s total by default,
   `HYDE_UPDATE_FRESH_MANAGER_TIMEOUT_MS` / `HYDE_UPDATE_FRESH_TOTAL_TIMEOUT_MS`;
-  the generic timeout variables still cap it when set), and signals Waybar
+  the generic timeout variables are fallbacks that apply only when the
+  corresponding fresh-specific value is absent or invalid, and a valid
+  fresh-specific value wins even when larger), and signals Waybar
   `RTMIN+20` after writing the cache.
 - Missing commands, spawn errors, non-zero exits, malformed/empty output, and
   timeouts are handled without crashing; stdout stays clean JSON.

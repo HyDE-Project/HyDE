@@ -572,8 +572,8 @@ fn collect_records_fresh() -> Vec<UpdateRecord> {
 
 fn collect_records_mode(fresh: bool) -> Vec<UpdateRecord> {
     if fresh {
-        // The generic timeout variables still cap the fresh path when set
-        // (existing configs/tests rely on them); the fresh-specific ones win.
+        // Generic timeout variables are fallbacks for the fresh path:
+        // a valid fresh-specific value wins, even when it is larger.
         collect_records_with_timeouts_mode(
             env_timeout_ms(
                 "HYDE_UPDATE_FRESH_MANAGER_TIMEOUT_MS",
@@ -682,14 +682,32 @@ fn update_info_path() -> PathBuf {
     state_dir().join("update_info.json")
 }
 
+/// Stores records from a fresh (network-syncing) collection: this is the
+/// only path allowed to advance `updated_at`, the cache's freshness stamp.
 fn store_records(records: &[UpdateRecord]) {
+    store_records_at(records, Some(unix_now_secs()));
+}
+
+/// Stores records collected locally or copied from the cache without
+/// renewing freshness: the previous `updated_at` (if any) is preserved, so
+/// a local-only write can never make an expired cache look fresh and skip
+/// the next background revalidation.
+fn store_records_preserving_freshness(records: &[UpdateRecord]) {
+    let previous = read_cache().and_then(|(_, updated_at)| updated_at);
+    store_records_at(records, previous);
+}
+
+fn store_records_at(records: &[UpdateRecord], updated_at: Option<u64>) {
     let path = update_info_path();
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let mut payload = String::from("{\"managers\": ");
     payload.push_str(&records_to_json_array(records));
-    payload.push_str(&format!(", \"updated_at\": {}}}", unix_now_secs()));
+    if let Some(updated_at) = updated_at {
+        payload.push_str(&format!(", \"updated_at\": {updated_at}"));
+    }
+    payload.push('}');
     if let Err(err) = fs::write(&path, payload) {
         eprintln!(
             "[hyde-system-update] could not write cache {}: {err}",
@@ -862,6 +880,10 @@ fn cache_is_stale(updated_at: Option<u64>) -> bool {
         .ok()
         .and_then(|raw| raw.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_REFRESH_STALE_SECS);
+    cache_is_stale_within(updated_at, stale_secs)
+}
+
+fn cache_is_stale_within(updated_at: Option<u64>, stale_secs: u64) -> bool {
     match updated_at {
         Some(written) => unix_now_secs().saturating_sub(written) >= stale_secs,
         None => true,
@@ -937,7 +959,7 @@ fn cached_records() -> Vec<UpdateRecord> {
         return records;
     }
     let records = collect_records();
-    store_records(&records);
+    store_records_preserving_freshness(&records);
     records
 }
 
@@ -1050,7 +1072,7 @@ fn interactive(records: Option<Vec<UpdateRecord>>) -> i32 {
         let cached = read_records();
         if cached.is_empty() {
             let collected = collect_records();
-            store_records(&collected);
+            store_records_preserving_freshness(&collected);
             collected
         } else {
             cached
@@ -1084,7 +1106,7 @@ fn interactive(records: Option<Vec<UpdateRecord>>) -> i32 {
 
     // Persist the refreshed counts and signal Waybar before blocking on the
     // close prompt, so closing the terminal cannot leave a stale cache/badge.
-    store_records(&final_records);
+    store_records_preserving_freshness(&final_records);
     refresh_waybar();
 
     wait_for_enter();
@@ -1092,13 +1114,15 @@ fn interactive(records: Option<Vec<UpdateRecord>>) -> i32 {
     // Keep the post-prompt refresh so changes made while the terminal stayed
     // open are still reflected when it closes.
     let after_enter = collect_records();
-    store_records(&after_enter);
+    store_records_preserving_freshness(&after_enter);
     refresh_waybar();
     exit_code
 }
 
 fn launch_interactive(records: Vec<UpdateRecord>) -> i32 {
-    store_records(&records);
+    // These records came from the cache (or a local collection); storing
+    // them must not renew the freshness stamp.
+    store_records_preserving_freshness(&records);
     if let Ok(exe) = env::current_exe() {
         let status = Command::new("xdg-terminal-exec")
             .args([
@@ -1247,8 +1271,9 @@ mod tests {
                 vec!["pacman", "-Qu"]
             );
         }
-        assert!(cache_is_stale(None));
-        assert!(!cache_is_stale(Some(unix_now_secs())));
+        assert!(cache_is_stale_within(None, 3600));
+        assert!(!cache_is_stale_within(Some(unix_now_secs()), 3600));
+        assert!(cache_is_stale_within(Some(unix_now_secs()), 0));
     }
 
     #[test]
