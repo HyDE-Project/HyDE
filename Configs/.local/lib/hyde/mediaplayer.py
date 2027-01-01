@@ -361,11 +361,15 @@ def poll_if_players(manager):
 
 
 def signal_handler(sig, frame):
-    logger.debug("Received signal to stop, exiting")
-    sys.stdout.write("\n")
-    sys.stdout.flush()
-    logging.shutdown()
-    sys.exit(0)
+    # Always exit, whatever happens to the write. sys.stdout raises here when
+    # Waybar has already closed the pipe, or when the signal interrupted another
+    # write. PyGObject only prints that and keeps the main loop running, so the
+    # script would ignore SIGTERM and block Waybar's restart.
+    try:
+        logger.debug("Received signal to stop, exiting")
+        os.write(sys.stdout.fileno(), b"\n")
+    finally:
+        os._exit(0)
 
 
 def parse_arguments():
