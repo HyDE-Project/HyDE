@@ -13,6 +13,7 @@ ddcui                                                  # GUI to control brightne
 
 
 # --------------------------------------------------- // Misc
+rust                                                   # build HyDE Rust helpers (hyde-system-update)
 xdg-desktop-portal-gtk                                 # xdg desktop portal using gtk
 wf-recorder                                          # Screen recorder for wlroots-based compositors such as sway
 kimageformats                                          # plugin for heif/heic and other image formats' support(thumbnail,etc) in qt-based apps
