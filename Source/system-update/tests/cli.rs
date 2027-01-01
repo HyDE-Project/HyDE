@@ -78,9 +78,11 @@ fn status_outputs_waybar_json_and_writes_cache() {
     assert!(output.stderr.is_empty());
 
     let cached = fs::read_to_string(runtime.join("hyde/update_info.json")).unwrap();
-    assert_eq!(
-        cached,
-        "{\"managers\": [{\"name\": \"pacman\", \"count\": 2}, {\"name\": \"yay\", \"count\": 0}, {\"name\": \"flatpak\", \"count\": 1}]}"
+    assert!(
+        cached.starts_with(
+            "{\"managers\": [{\"name\": \"pacman\", \"count\": 2}, {\"name\": \"yay\", \"count\": 0}, {\"name\": \"flatpak\", \"count\": 1}], \"updated_at\": "
+        ),
+        "cache: {cached}"
     );
 
     // Also tolerate the descriptive interval form some callers use.
@@ -705,6 +707,54 @@ fn escaped_pipe_holder_does_not_block_past_timeout() {
         "{\"text\": \"\", \"tooltip\": \"\u{f058} Packages are up to date\", \"class\": \"up-to-date\"}\n"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("pacman: timed out"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn status_serves_stale_cache_and_revalidates_in_background() {
+    let root = temp_dir("swr");
+    let bin = root.join("bin");
+    let runtime = root.join("run");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(runtime.join("hyde")).unwrap();
+
+    // Local DB says 1 update; the fresh sync (checkupdates) finds 2, one of
+    // them published after the last sync.
+    write_fake_command(&bin, "pacman", "printf 'linux 6.1 -> 6.2\n'");
+    write_fake_command(
+        &bin,
+        "checkupdates",
+        "printf 'linux 6.1 -> 6.2\nvim 1 -> 2\n'",
+    );
+    // Stale cache from long ago with a different count.
+    fs::write(
+        runtime.join("hyde/update_info.json"),
+        "{\"managers\": [{\"name\": \"pacman\", \"count\": 5}], \"updated_at\": 1}",
+    )
+    .unwrap();
+
+    let output = run_with_path(&["status"], &bin, &runtime, &[]);
+    assert!(output.status.success());
+    // The stale value is printed immediately, without waiting for the sync.
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "{\"text\": \"\u{f0baf} 5\", \"tooltip\": \"Updates 5\\npacman: 5\", \"class\": \"updates\"}\n"
+    );
+
+    // The detached background refresh rewrites the cache with fresh counts.
+    let cache_path = runtime.join("hyde/update_info.json");
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let cached = fs::read_to_string(&cache_path).unwrap();
+        if cached.contains("\"count\": 2") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "cache never refreshed: {cached}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Lock is released after the refresh.
+    assert!(!runtime.join("hyde/update_refresh.lock").exists());
 
     fs::remove_dir_all(root).unwrap();
 }

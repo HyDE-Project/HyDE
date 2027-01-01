@@ -9,9 +9,15 @@ manager wrapper previously implemented by Python `system.update.py`, `pm.py`,
 ### system.update CLI
 
 - `hyde-shell system.update` / `hyde-system-update [status]`
-  - Collects pending update counts, writes the runtime cache
-    (`$XDG_RUNTIME_DIR/hyde/update_info.json`, falling back to `/tmp`), prints one
-    JSON object to stdout, and exits `0`.
+  - Stale-while-revalidate: with a runtime cache present
+    (`$XDG_RUNTIME_DIR/hyde/update_info.json`, falling back to `/tmp`) it prints
+    the cached counts immediately and, when the cache is older than
+    `HYDE_UPDATE_REFRESH_STALE_SECS` (default 3600), spawns a detached
+    background refresh that revalidates with real syncs (see below), rewrites
+    the cache, and signals Waybar (`RTMIN+20`) to redraw. The printed value can
+    therefore be up to the stale window plus one refresh old, but it never
+    waits on the network. Without a cache it collects once, fresh, under the
+    fresh timeout caps, writes the cache, and prints one JSON object.
   - Also accepts the descriptive `every <interval>` form as a no-op status alias.
 - `hyde-system-update up`
   - Reads cached records (or collects them if missing), stores them, and opens
@@ -96,8 +102,9 @@ Python implementation:
 - Updates (`N` total):
   `{"text": "\uf0baf N", "tooltip": "Updates N\n<manager>: <count>\n...", "class": "updates"}`
 
-The cache format is preserved:
-`{"managers": [{"name": "...", "count": N}, ...]}`.
+The cache format keeps the original shape and adds a write timestamp:
+`{"managers": [{"name": "...", "count": N}, ...], "updated_at": <unix secs>}`.
+Caches without `updated_at` are read as stale and revalidated once.
 
 ### Manager detection and order
 
@@ -134,9 +141,19 @@ Optimizations:
   exit `1` when there are no updates, `dnf` exits `100` when updates are
   available, and failures such as APT exit `100` are reported as query errors
   (Waybar still treats the manager as `0`; `pm count-updates` fails).
-- pacman reads the local sync DB with `pacman -Qu` instead of running
-  `checkupdates`, which creates a temporary DB and performs a network sync.
-- flatpak uses `--cached` to avoid blocking on remote metadata refreshes.
+- The fast local path reads already-synced databases (`pacman -Qu`,
+  `flatpak remote-ls --updates --cached`), so it can miss updates published
+  since the last sync. The background refresh restores the original freshness
+  semantics: `checkupdates` (temporary DB + network sync; from
+  `pacman-contrib`, already a HyDE dependency) for pacman when available, and
+  `flatpak remote-ls --updates` without `--cached` for Flatpak. `yay -Qua` /
+  `paru -Qua` already query the AUR live on both paths.
+- Refresh is single-flight via `$XDG_RUNTIME_DIR/hyde/update_refresh.lock`
+  (reclaimed after 600 s if abandoned), runs each manager in parallel with
+  fresh timeouts (20 s per manager / 45 s total by default,
+  `HYDE_UPDATE_FRESH_MANAGER_TIMEOUT_MS` / `HYDE_UPDATE_FRESH_TOTAL_TIMEOUT_MS`;
+  the generic timeout variables still cap it when set), and signals Waybar
+  `RTMIN+20` after writing the cache.
 - Missing commands, spawn errors, non-zero exits, malformed/empty output, and
   timeouts are handled without crashing; stdout stays clean JSON.
 

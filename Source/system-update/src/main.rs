@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -23,6 +23,14 @@ mod pm;
 
 const DEFAULT_MANAGER_TIMEOUT_MS: u64 = 3_000;
 const DEFAULT_TOTAL_TIMEOUT_MS: u64 = 5_000;
+// Fresh (network) refresh runs in the background, so it can afford real
+// sync time; the Waybar status path never waits for it when a cache exists.
+const DEFAULT_FRESH_MANAGER_TIMEOUT_MS: u64 = 20_000;
+const DEFAULT_FRESH_TOTAL_TIMEOUT_MS: u64 = 45_000;
+// A cache older than this is revalidated in the background on status runs.
+const DEFAULT_REFRESH_STALE_SECS: u64 = 3_600;
+// A refresh lock older than this is treated as abandoned.
+const REFRESH_LOCK_STALE_SECS: u64 = 600;
 const TEXT_ICON: &str = "\u{f0baf}"; // nf-md-package_variant_closed / 󰮯
 const OK_ICON: &str = "\u{f058}"; // nf-fa-check_circle / 
 
@@ -440,13 +448,26 @@ fn count_zypper_updates(output: &str) -> i64 {
         .count() as i64
 }
 
-fn command_for_count(name: &str) -> Option<Vec<&'static str>> {
+/// Counting command for the fast local path (`fresh == false`) and for the
+/// background revalidation (`fresh == true`). The local path reads already
+/// synced databases only, so it can miss updates published since the last
+/// sync; the fresh path performs the real sync (checkupdates' temporary DB,
+/// Flatpak remote metadata) that restores the original freshness semantics.
+fn command_for_count_mode(name: &str, fresh: bool) -> Option<Vec<&'static str>> {
     match name {
-        // Read the already-synced local pacman database instead of invoking
-        // checkupdates, which performs a network sync with a temporary DB.
+        "pacman" if fresh && executable_in_path("checkupdates").is_some() => {
+            Some(vec!["checkupdates"])
+        }
         "pacman" => Some(vec!["pacman", "-Qu"]),
+        // -Qua queries the AUR live, so it is already fresh for AUR packages.
         "yay" => Some(vec!["yay", "-Qua"]),
         "paru" => Some(vec!["paru", "-Qua"]),
+        "flatpak" if fresh => Some(vec![
+            "flatpak",
+            "remote-ls",
+            "--updates",
+            "--columns=application",
+        ]),
         // --cached avoids blocking on a remote metadata refresh.
         "flatpak" => Some(vec![
             "flatpak",
@@ -493,8 +514,12 @@ fn parse_count(name: &str, output: &str) -> i64 {
     }
 }
 
-fn count_exit_status_ok(name: &str, code: i32) -> bool {
+fn count_exit_status_ok_mode(name: &str, code: i32, fresh: bool) -> bool {
     match name {
+        // checkupdates exits 2 when no updates are available, 1 on error.
+        "pacman" if fresh && executable_in_path("checkupdates").is_some() => {
+            matches!(code, 0 | 2)
+        }
         // pacman and AUR helpers exit 1 when the local database has no updates.
         "pacman" | "yay" | "paru" => matches!(code, 0 | 1),
         // dnf check-update exits 100 when updates are available.
@@ -506,14 +531,22 @@ fn count_exit_status_ok(name: &str, code: i32) -> bool {
 }
 
 fn count_updates_for_manager(name: &str, timeout: Duration) -> Result<i64, String> {
-    let Some(args) = command_for_count(name) else {
+    count_updates_for_manager_mode(name, timeout, false)
+}
+
+fn count_updates_for_manager_mode(
+    name: &str,
+    timeout: Duration,
+    fresh: bool,
+) -> Result<i64, String> {
+    let Some(args) = command_for_count_mode(name, fresh) else {
         return Err(format!("unsupported package manager '{name}'"));
     };
     let output = run_command(&args, timeout).map_err(|err| err.to_string())?;
     if output.timed_out {
         return Err(format!("timed out after {} ms", timeout.as_millis()));
     }
-    if !count_exit_status_ok(name, output.exit_code) {
+    if !count_exit_status_ok_mode(name, output.exit_code, fresh) {
         let detail = output.stderr.trim();
         if detail.is_empty() {
             return Err(format!(
@@ -530,15 +563,49 @@ fn count_updates_for_manager(name: &str, timeout: Duration) -> Result<i64, Strin
 }
 
 fn collect_records() -> Vec<UpdateRecord> {
-    collect_records_with_timeouts(
-        env_timeout_ms("HYDE_UPDATE_MANAGER_TIMEOUT_MS", DEFAULT_MANAGER_TIMEOUT_MS),
-        env_timeout_ms("HYDE_UPDATE_TOTAL_TIMEOUT_MS", DEFAULT_TOTAL_TIMEOUT_MS),
-    )
+    collect_records_mode(false)
 }
 
-fn collect_records_with_timeouts(
+fn collect_records_fresh() -> Vec<UpdateRecord> {
+    collect_records_mode(true)
+}
+
+fn collect_records_mode(fresh: bool) -> Vec<UpdateRecord> {
+    if fresh {
+        // The generic timeout variables still cap the fresh path when set
+        // (existing configs/tests rely on them); the fresh-specific ones win.
+        collect_records_with_timeouts_mode(
+            env_timeout_ms(
+                "HYDE_UPDATE_FRESH_MANAGER_TIMEOUT_MS",
+                env_timeout_ms(
+                    "HYDE_UPDATE_MANAGER_TIMEOUT_MS",
+                    DEFAULT_FRESH_MANAGER_TIMEOUT_MS,
+                )
+                .as_millis() as u64,
+            ),
+            env_timeout_ms(
+                "HYDE_UPDATE_FRESH_TOTAL_TIMEOUT_MS",
+                env_timeout_ms(
+                    "HYDE_UPDATE_TOTAL_TIMEOUT_MS",
+                    DEFAULT_FRESH_TOTAL_TIMEOUT_MS,
+                )
+                .as_millis() as u64,
+            ),
+            true,
+        )
+    } else {
+        collect_records_with_timeouts_mode(
+            env_timeout_ms("HYDE_UPDATE_MANAGER_TIMEOUT_MS", DEFAULT_MANAGER_TIMEOUT_MS),
+            env_timeout_ms("HYDE_UPDATE_TOTAL_TIMEOUT_MS", DEFAULT_TOTAL_TIMEOUT_MS),
+            false,
+        )
+    }
+}
+
+fn collect_records_with_timeouts_mode(
     manager_timeout: Duration,
     total_timeout: Duration,
+    fresh: bool,
 ) -> Vec<UpdateRecord> {
     let managers = list_available_managers();
     if managers.is_empty() {
@@ -554,7 +621,7 @@ fn collect_records_with_timeouts(
     for (index, name) in managers.iter().cloned().enumerate() {
         let tx = tx.clone();
         handles.push(thread::spawn(move || {
-            let count = match count_updates_for_manager(&name, worker_budget) {
+            let count = match count_updates_for_manager_mode(&name, worker_budget, fresh) {
                 Ok(count) => count,
                 Err(message) => {
                     eprintln!("[hyde-system-update] {name}: {message}");
@@ -622,7 +689,7 @@ fn store_records(records: &[UpdateRecord]) {
     }
     let mut payload = String::from("{\"managers\": ");
     payload.push_str(&records_to_json_array(records));
-    payload.push('}');
+    payload.push_str(&format!(", \"updated_at\": {}}}", unix_now_secs()));
     if let Err(err) = fs::write(&path, payload) {
         eprintln!(
             "[hyde-system-update] could not write cache {}: {err}",
@@ -647,17 +714,26 @@ fn records_to_json_array(records: &[UpdateRecord]) -> String {
     out
 }
 
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
 fn read_records() -> Vec<UpdateRecord> {
+    read_cache().map(|(records, _)| records).unwrap_or_default()
+}
+
+/// Reads the cache with its write timestamp. `None` means no usable cache;
+/// a cache written before timestamps existed yields `updated_at == None`
+/// and is treated as stale so it gets revalidated once.
+fn read_cache() -> Option<(Vec<UpdateRecord>, Option<u64>)> {
     let path = update_info_path();
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    let Ok(payload) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return Vec::new();
-    };
-    let Some(items) = payload.get("managers").and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
+    let raw = fs::read_to_string(&path).ok()?;
+    let payload = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let items = payload.get("managers").and_then(|v| v.as_array())?;
+    let updated_at = payload.get("updated_at").and_then(|v| v.as_u64());
     let mut records = Vec::new();
     for item in items {
         let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
@@ -671,7 +747,7 @@ fn read_records() -> Vec<UpdateRecord> {
             count: count.max(0),
         });
     }
-    records
+    Some((records, updated_at))
 }
 
 fn total_updates(records: &[UpdateRecord]) -> i64 {
@@ -723,9 +799,128 @@ fn refresh_waybar() {
         .status();
 }
 
-fn status_mode() -> i32 {
-    let records = collect_records();
+fn refresh_lock_path() -> PathBuf {
+    state_dir().join("update_refresh.lock")
+}
+
+struct RefreshLock {
+    path: PathBuf,
+}
+
+impl Drop for RefreshLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Single-flight guard for the background refresh: exactly one process
+/// revalidates at a time, and a lock abandoned by a killed process is
+/// reclaimed after REFRESH_LOCK_STALE_SECS.
+fn acquire_refresh_lock() -> Option<RefreshLock> {
+    let path = refresh_lock_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    for attempt in 0..2 {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                let _ = writeln!(file, "{}", std::process::id());
+                return Some(RefreshLock { path });
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists && attempt == 0 => {
+                let stale = fs::metadata(&path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age.as_secs() >= REFRESH_LOCK_STALE_SECS);
+                if !stale {
+                    return None;
+                }
+                let _ = fs::remove_file(&path);
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn refresh_lock_held() -> bool {
+    let path = refresh_lock_path();
+    fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age.as_secs() < REFRESH_LOCK_STALE_SECS)
+}
+
+fn cache_is_stale(updated_at: Option<u64>) -> bool {
+    let stale_secs = env::var("HYDE_UPDATE_REFRESH_STALE_SECS")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_REFRESH_STALE_SECS);
+    match updated_at {
+        Some(written) => unix_now_secs().saturating_sub(written) >= stale_secs,
+        None => true,
+    }
+}
+
+/// Spawns a detached `refresh-cache` run of this binary. The status path
+/// has already printed the cached value, so Waybar never waits on network.
+fn spawn_background_refresh() {
+    if refresh_lock_held() {
+        return;
+    }
+    let Ok(exe) = env::current_exe() else {
+        return;
+    };
+    let mut cmd = Command::new(exe);
+    cmd.arg("refresh-cache")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        // Own process group so closing Waybar/the terminal cannot kill it.
+        cmd.process_group(0);
+    }
+    let _ = cmd.spawn();
+}
+
+fn refresh_cache_mode() -> i32 {
+    let Some(_lock) = acquire_refresh_lock() else {
+        return 0;
+    };
+    let records = collect_records_fresh();
     store_records(&records);
+    refresh_waybar();
+    0
+}
+
+fn status_mode() -> i32 {
+    // Stale-while-revalidate: with a cache present, print it immediately
+    // (it can be up to HYDE_UPDATE_REFRESH_STALE_SECS old, plus one refresh)
+    // and revalidate in the background with real syncs; the refresh signals
+    // Waybar (RTMIN+20) when fresh counts land. Without a cache there is
+    // nothing stale to show, so collect once, fresh, under the fresh caps.
+    let records = match read_cache() {
+        // An empty manager list is not worth serving stale: a manager may
+        // have been installed since, and collecting is cheap when none exist.
+        Some((records, updated_at)) if !records.is_empty() => {
+            if cache_is_stale(updated_at) {
+                spawn_background_refresh();
+            }
+            records
+        }
+        _ => {
+            let records = collect_records_fresh();
+            store_records(&records);
+            records
+        }
+    };
     let line = status_json(&records);
     if let Err(err) = writeln!(io::stdout(), "{line}") {
         if err.kind() != io::ErrorKind::BrokenPipe {
@@ -937,6 +1132,7 @@ fn system_update_main(args: &[String]) -> i32 {
         ["up"] => "up",
         ["interactive"] => "interactive",
         ["refresh-waybar"] => "refresh-waybar",
+        ["refresh-cache"] => "refresh-cache",
         other => {
             eprintln!(
                 "system_update: error: unrecognized arguments: {}",
@@ -950,6 +1146,7 @@ fn system_update_main(args: &[String]) -> i32 {
             refresh_waybar();
             0
         }
+        "refresh-cache" => refresh_cache_mode(),
         "interactive" => interactive(None),
         "up" => launch_interactive(cached_records()),
         _ => status_mode(),
@@ -1021,6 +1218,37 @@ mod tests {
             ),
             1
         );
+    }
+
+    #[test]
+    fn fresh_commands_sync_for_real() {
+        // Flatpak drops --cached only on the fresh path.
+        let local = command_for_count_mode("flatpak", false).unwrap();
+        let fresh = command_for_count_mode("flatpak", true).unwrap();
+        assert!(local.contains(&"--cached"));
+        assert!(!fresh.contains(&"--cached"));
+        // AUR helpers already query live; both paths agree.
+        assert_eq!(
+            command_for_count_mode("yay", true),
+            command_for_count_mode("yay", false)
+        );
+        // checkupdates exit 2 (no updates) is success only on the fresh
+        // pacman path when checkupdates is installed.
+        if executable_in_path("checkupdates").is_some() {
+            assert_eq!(
+                command_for_count_mode("pacman", true).unwrap(),
+                vec!["checkupdates"]
+            );
+            assert!(count_exit_status_ok_mode("pacman", 2, true));
+            assert!(!count_exit_status_ok_mode("pacman", 1, true));
+        } else {
+            assert_eq!(
+                command_for_count_mode("pacman", true).unwrap(),
+                vec!["pacman", "-Qu"]
+            );
+        }
+        assert!(cache_is_stale(None));
+        assert!(!cache_is_stale(Some(unix_now_secs())));
     }
 
     #[test]
