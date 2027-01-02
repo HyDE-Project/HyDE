@@ -327,6 +327,7 @@ def build_forecast(weather: WttrResponse, now_hour: int, forecast_days: int) -> 
     """The forecast as Pango markup with aligned columns (hour, icon, temperature, sky, chances,
     rare events). Every day shares one set of column widths so rows line up across days. Numbers
     are right-aligned, headings follow their column. Needs a monospace tooltip font.
+    Table lines never wrap, however long the sky description; the tooltip grows instead.
     Fog, Frost and Snow are columns rather than rare events: a row with more than one at once used
     to push the unlabeled trailing text past the GTK tooltip's wrap width, breaking the table
     mid-row (HyDE-Project/HyDE weather tooltip report, 2026-11-06).
@@ -382,10 +383,10 @@ def build_forecast(weather: WttrResponse, now_hour: int, forecast_days: int) -> 
             (cells[c] or " " * widths[c]) if c == icon_col else _esc(_pad(cells[c], widths[c], right[c]))
             for c in range(len(cells))
         ]
-        # One space, not two: six chance columns plus Sky made the two-space table wide
-        # enough to cross the Waybar tooltip's GTK wrap width on every row, not just
-        # outliers (HyDE-Project/HyDE weather tooltip report, 2026-10-16).
-        return " ".join(parts).rstrip()
+        # GTK wraps tooltip labels at 70 characters (max-width-chars in gtktooltipwindow.ui),
+        # which a long sky description exceeds. Forbid breaks so the tooltip widens instead.
+        # Non-breaking spaces are not enough: text still breaks at hyphens and between CJK characters.
+        return f'<span allow_breaks="false">{" ".join(parts).rstrip()}</span>'
 
     out = []
     for i, day in enumerate(days):
